@@ -26,7 +26,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedSeq
 
 from .dashboard import build_report, consistency_checks
-from .evaluate import evaluate, load_annotations
+from .evaluate import PEOPLE_TOLERANCE_SEC, evaluate, evaluate_people, load_annotations
 from .jobs import JobManager
 from .pipeline import load_config, run
 from .trackers import TRACKER_NAMES
@@ -38,8 +38,8 @@ MAX_UPLOAD_BYTES = 2 * 1024**3
 MAX_LABEL_BYTES = 5 * 1024**2
 LOG_FIELDS = ["location_code", "video_file", "split", "date", "start_time", "duration_s", "camera", "resolution", "fps",
               "lighting", "weather", "occlusion_level", "crowd_level", "permission_ref", "notes"]
-RUN_FILES = {"manifest.json", "summary.json", "events.csv", "tracks.csv", "occupancy.csv", "evaluation.json",
-             "eval_matches.csv", "annotated.webm", "annotated.mp4", "dashboard.html"}
+RUN_FILES = {"manifest.json", "summary.json", "people.csv", "events.csv", "tracks.csv", "occupancy.csv", "evaluation.json",
+             "eval_matches.csv", "people_evaluation.json", "people_matches.csv", "annotated.webm", "annotated.mp4", "dashboard.html"}
 MEDIA_TYPES = {".webm": "video/webm", ".mp4": "video/mp4", ".csv": "text/csv", ".json": "application/json", ".html": "text/html"}
 
 _VIDEO_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._ -]{0,150}$")
@@ -85,12 +85,19 @@ class TrackerModel(BaseModel):
     minimum_consecutive_frames: int = Field(1, ge=1, le=1000)
 
 
+class PeopleModel(BaseModel):
+    min_seconds: float = Field(1.0, ge=0, le=600)
+    exclude_riders: bool = True
+    rider_share: float = Field(0.5, ge=0, le=1)
+
+
 class ConfigBody(BaseModel):
     video: str
     base: str | None = None  # dev config whose tuning a new test config copies
     conf: float = Field(0.25, ge=0.01, le=0.95)
     tracker: TrackerModel = TrackerModel()
-    lines: list[LineModel] = Field(min_length=1, max_length=8)
+    people: PeopleModel = PeopleModel()
+    lines: list[LineModel] = Field(default_factory=list, max_length=8)
     zones: list[ZoneModel] = Field(default_factory=list, max_length=8)
 
 
@@ -160,6 +167,10 @@ def _read_csv(path: Path) -> list[dict]:
 
 def _read_json(path: Path):
     return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def whole(v):  # whole numbers stay whole, so a re-save doesn't change the config hash
+    return int(v) if float(v).is_integer() else v
 
 
 def _gpu_name() -> str | None:
@@ -267,7 +278,19 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         split = (read_log().get(video) or {}).get("split")
         return {"name": name, "video": video, "split": split, "locked": split == "test",
                 "conf": cfg["detector"].get("conf", 0.25), "model": cfg["detector"].get("model"),
-                "tracker": cfg["tracker"], "lines": cfg["lines"], "zones": cfg.get("zones", [])}
+                "tracker": cfg["tracker"], "people": PeopleModel(**cfg.get("people", {})).model_dump(),
+                "lines": cfg.get("lines", []), "zones": cfg.get("zones", []), "line_defaults": line_defaults(video, cfg)}
+
+    def line_defaults(video: str, cfg: dict) -> dict:
+        """Settings for a newly added line: the config's first line, or the demo values scaled to this camera."""
+        lines = cfg.get("lines") or []
+        if lines:
+            return {k: lines[0][k] for k in ("band_px", "segment_margin_px", "min_track_hits", "cooldown_frames") if k in lines[0]}
+        path = raw_dir / video
+        meta = probe(path) if path.is_file() else {}
+        h, fps = meta.get("height") or 576, float(cfg.get("fps") or meta.get("fps") or 10)
+        return {"band_px": round(8 * h / 576), "segment_margin_px": round(10 * h / 576),
+                "min_track_hits": max(1, round(0.3 * fps)), "cooldown_frames": max(1, round(fps))}
 
     def dev_configs() -> list[dict]:
         return [c for c in list_configs() if c.get("split") == "dev"]
@@ -289,10 +312,14 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         if ref is None:
             raise HTTPException(409, "A new config for a test recording must copy its settings from a dev config")
         same = body.conf == ref["detector"].get("conf", 0.25) and \
-            body.tracker.model_dump() == TrackerModel(**ref["tracker"]).model_dump()
-        ref_lines = {ln["id"]: ln for ln in ref["lines"]}
+            body.tracker.model_dump() == TrackerModel(**ref["tracker"]).model_dump() and \
+            body.people == PeopleModel(**ref.get("people", {}))
+        ref_lines = {ln["id"]: ln for ln in ref.get("lines") or []}
+        first = next(iter(ref_lines.values()), None)
         for line in body.lines:
-            base = ref_lines.get(line.id, ref["lines"][0])
+            base = ref_lines.get(line.id, first)
+            if base is None:  # the reference counts no crossings, so it has no line settings to protect
+                continue
             for key in ("band_px", "segment_margin_px", "min_track_hits", "cooldown_frames"):
                 same = same and getattr(line, key) == LineModel(**base).model_dump()[key]
         if not same:
@@ -316,6 +343,7 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
                    "tracker": {}, "anchor": base.get("anchor", "bottom_center"), "lines": [], "zones": [],
                    "output": {"dir": "runs", "save_video": True}}
         doc["detector"]["conf"] = body.conf
+        doc["people"] = {**body.people.model_dump(), "min_seconds": whole(body.people.min_seconds)}
         for key, value in body.tracker.model_dump().items():
             doc["tracker"][key] = value
 
@@ -323,9 +351,6 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
             seq = CommentedSeq(values)
             seq.fa.set_flow_style()
             return seq
-
-        def whole(v):  # whole numbers stay whole, so a re-save doesn't change the config hash
-            return int(v) if float(v).is_integer() else v
 
         def clean(values):
             return [whole(v) for v in values]
@@ -359,13 +384,13 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
 
     def run_row(path: Path) -> dict:
         m, s = _read_json(path / "manifest.json"), _read_json(path / "summary.json") or {}
-        ev = _read_json(path / "evaluation.json")
         return {"run_id": m["run_id"], "created_utc": m["created_utc"], "video": Path(m["video"]["path"]).name,
                 "location_code": m["config"].get("location_code"), "frames": m["video"]["frames_processed"],
                 "tracker": m.get("tracker"), "device": m.get("detector_device"), "backend": m.get("detector_backend"),
-                "fps": m["timing"]["throughput_fps"], "crossings": s.get("crossings", {}),
+                "fps": m["timing"]["throughput_fps"], "people_count": s.get("people_count"),
+                "not_counted": s.get("not_counted"), "crossings": s.get("crossings", {}),
                 "total_crossings": s.get("total_crossing_events"), "has_video": (path / "annotated.webm").is_file(),
-                "overall": ev["overall"] if ev else None}
+                "evaluation": _read_json(path / "people_evaluation.json")}
 
     # ---- status ----------------------------------------------------------
     @app.get("/api/health")
@@ -445,25 +470,20 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
     @app.get("/api/configs/draft")
     def config_draft(video: str, base: str | None = None):
         """Starting values for a new config; nothing is saved until the run starts."""
-        path = video_file(video)
+        video_file(video)
         row = read_log().get(video)
         if row is None:
             raise HTTPException(409, f"Add '{video}' to the recording log first")
-        meta = probe(path)
         name = re.sub(r"[^A-Za-z0-9_]+", "_", f"{row['location_code']}_{Path(video).stem}").lower().strip("_")[:60]
         if base is None:
             devs = dev_configs()
             base = devs[0]["name"] if devs else None
         ref = load_config(config_path(base)) if base else {}
-        ref_line = (ref.get("lines") or [{}])[0]
-        w, h = meta.get("width") or 1280, meta.get("height") or 720
-        line = {**LineModel(id="L1", p1=(w / 2, h * 0.8), p2=(w / 2, h * 0.2), positive_label="left_to_right",
-                            negative_label="right_to_left").model_dump(),
-                **{k: ref_line[k] for k in ("band_px", "segment_margin_px", "min_track_hits", "cooldown_frames") if k in ref_line}}
-        line["p1"], line["p2"] = [round(w / 2), round(h * 0.8)], [round(w / 2), round(h * 0.2)]
+        ref_line = (ref.get("lines") or [None])[0]
+        defaults = line_defaults(video, {"lines": [ref_line]} if ref_line else {})
         return {"name": name, "video": video, "split": row["split"], "locked": row["split"] == "test", "base": base,
                 "conf": (ref.get("detector") or {}).get("conf", 0.25), "tracker": TrackerModel(**(ref.get("tracker") or {})).model_dump(),
-                "lines": [line], "zones": []}
+                "people": PeopleModel(**(ref.get("people") or {})).model_dump(), "lines": [], "zones": [], "line_defaults": defaults}
 
     @app.get("/api/configs/{name}")
     def get_config(name: str):
@@ -488,7 +508,8 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
             cfg = load_config(target)
             same = Path(cfg["video"]).name == body.video and cfg["detector"].get("conf", 0.25) == body.conf \
                 and TrackerModel(**cfg["tracker"]) == body.tracker \
-                and [LineModel(**ln) for ln in cfg["lines"]] == body.lines \
+                and PeopleModel(**cfg.get("people", {})) == body.people \
+                and [LineModel(**ln) for ln in cfg.get("lines", [])] == body.lines \
                 and [ZoneModel(**z) for z in cfg.get("zones", [])] == body.zones
             if same:
                 return config_view(name, cfg)
@@ -545,12 +566,19 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
                 "checks": [{"check": c, "ok": ok, "values": v} for c, ok, v in checks],
                 "evaluation": _read_json(path / "evaluation.json"),
                 "matches": _read_csv(matches) if matches.is_file() else [],
+                "people_evaluation": _read_json(path / "people_evaluation.json"),
+                "people_matches": _read_csv(path / "people_matches.csv") if (path / "people_matches.csv").is_file() else [],
                 "recording": read_log().get(video), "video_available": (raw_dir / video).is_file(),
                 "files": sorted(f.name for f in path.iterdir() if f.name in RUN_FILES)}
 
     @app.get("/api/runs/{run_id}/events")
     def run_events(run_id: str):
         return _read_csv(run_dir(run_id) / "events.csv")
+
+    @app.get("/api/runs/{run_id}/people")
+    def run_people(run_id: str):
+        path = run_dir(run_id) / "people.csv"
+        return _read_csv(path) if path.is_file() else []
 
     @app.get("/api/runs/{run_id}/occupancy")
     def run_occupancy(run_id: str, points: int = Query(240, ge=10, le=2000)):
@@ -574,7 +602,7 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         return FileResponse(path, media_type=kind, headers=headers)
 
     @app.post("/api/runs/{run_id}/evaluation")
-    def post_evaluation(run_id: str, labels: UploadFile = File(...), tol_sec: float = Form(1.0, gt=0, le=10)):
+    def post_evaluation(run_id: str, labels: UploadFile = File(...), tol_sec: float | None = Form(None, gt=0, le=30)):
         path = run_dir(run_id)
         manifest = _read_json(path / "manifest.json")
         content = labels.file.read(MAX_LABEL_BYTES + 1)
@@ -590,13 +618,14 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         except UnicodeDecodeError:
             raise HTTPException(400, "Label file must be UTF-8 CSV")
         cfg = manifest["config"]
-        known = {(ln["id"], d) for ln in cfg["lines"] for d in (ln["positive_label"], ln["negative_label"])}
+        is_people = bool(rows) and "line_id" not in rows[0]
+        known = {(ln["id"], d) for ln in cfg.get("lines", []) for d in (ln["positive_label"], ln["negative_label"])}
         clip = f"{cfg.get('location_code', 'LOC')}_{Path(manifest['video']['path']).stem}"
         problems = Counter()
         for r in rows:
             if not any((v or "").strip() for v in r.values()):
                 continue
-            if (r.get("line_id"), r.get("direction")) not in known:
+            if not is_people and (r.get("line_id"), r.get("direction")) not in known:
                 problems[f"{r.get('line_id')}/{r.get('direction')}"] += 1
             if r.get("clip_id") and r["clip_id"] != clip:
                 raise HTTPException(400, f"These labels are for clip '{r['clip_id']}', but this run is '{clip}'")
@@ -607,8 +636,11 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         annotations_dir.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8", newline="")
         try:
-            load_annotations(target, manifest["video"]["fps"])
-            report = evaluate(path, f"annotations/{name}", tol_sec)
+            if is_people:
+                report = evaluate_people(path, f"annotations/{name}", tol_sec or PEOPLE_TOLERANCE_SEC)
+            else:
+                load_annotations(target, manifest["video"]["fps"])
+                report = evaluate(path, f"annotations/{name}", tol_sec or 1.0)
         except (ValueError, KeyError) as exc:
             if not existed:
                 target.unlink(missing_ok=True)

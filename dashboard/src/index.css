@@ -54,6 +54,7 @@ button.card, a.card { display: block; width: 100%; text-align: left; text-decora
 button.card:hover, a.card:hover { outline: 2px solid #dcd3ea; outline-offset: -2px; }
 button.card.picked:hover { outline-color: var(--purple); }
 .sub { color: var(--muted); font-size: 12.5px; }
+.big { font-size: 52px; font-weight: 700; color: var(--ink); line-height: 1; letter-spacing: -0.02em; }
 .kv { display: grid; grid-template-columns: 1fr 1fr; gap: 9px 12px; margin: 12px 0 0; }
 .kv dt { color: var(--muted); font-size: 12px; }
 .kv dd { margin: 1px 0 0; font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
@@ -85,7 +86,7 @@ button.card.picked:hover { outline-color: var(--purple); }
 .glass .f input, .glass .f select, .glass .f textarea { background: rgba(255, 255, 255, 0.1); border-color: var(--glass-rule); color: #fff; }
 .glass .f select option { color: #222; }
 .seg { display: flex; background: rgba(255, 255, 255, 0.1); border-radius: 10px; padding: 3px; }
-.seg button { flex: 1; padding: 6px; border-radius: 8px; font-size: 13px; color: #fff; }
+.seg button { flex: 1; padding: 6px; border-radius: 8px; font-size: 13px; color: #fff; white-space: nowrap; }
 .seg button.on { background: #fff; color: var(--ink); font-weight: 600; }
 .switch { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
 .switch input { width: 16px; height: 16px; accent-color: var(--orange); }
@@ -137,7 +138,7 @@ code { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12.5px; bac
 
 .p-events { left: 14px; bottom: 14px; width: min(56%, 560px); height: 44%; display: flex; flex-direction: column; }
 .p-checks { right: 14px; top: 64px; width: 238px; }
-.p-stats { right: 14px; bottom: 14px; width: 238px; max-height: 34%; overflow: auto; }
+.p-stats { right: 14px; bottom: 14px; width: 238px; max-height: 46%; overflow: auto; }
 .p-left { left: 14px; top: 64px; bottom: 14px; width: min(calc(100% - 280px), 620px); display: flex; flex-direction: column; gap: 10px; overflow: auto; }
 .p-full { left: 14px; right: 14px; top: 64px; max-height: calc(100% - 78px); display: flex; flex-direction: column; }
 .p-form { left: 14px; bottom: 14px; width: min(calc(100% - 28px), 640px); max-height: calc(100% - 78px); overflow: auto; display: flex; flex-direction: column; gap: 10px; }

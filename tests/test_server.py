@@ -247,7 +247,8 @@ def test_browser_run_counts_exactly_what_the_script_counts(client):
     assert done["status"] == "succeeded" and done["progress"] == 1.0
     detail = client.get(f"/api/runs/{done['run_id']}").json()
     assert detail["summary"]["crossings"]["L1"] == {"in": 1, "out": 0}
-    assert all(c["ok"] for c in detail["checks"]) and len(detail["checks"]) == 6
+    assert all(c["ok"] for c in detail["checks"]) and len(detail["checks"]) == 8
+    assert detail["summary"]["people_count"] == 1
     assert "dashboard.html" in detail["files"]
 
     script_dir = pipeline.run("configs/dev_cfg.yaml", save_video=False, out_root="script_runs")
@@ -315,6 +316,60 @@ def test_labelling_tool_frame_numbers_match_reading_in_order(tmp_path):
         assert number == wanted and abs(int(frame.mean()) - wanted * 6) <= 3
     frame, number = frames.get(500)  # past the end stops at the last real frame
     assert number == 39 and frames.finished
+
+
+# ---- the people count through the API ---------------------------------------
+def no_line_config(client, name="noline"):
+    cfg = config_for("dev.avi")
+    cfg["lines"], cfg["zones"] = [], []
+    (client.root / f"configs/{name}.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    return name
+
+
+def test_a_config_needs_no_line_and_the_run_reports_people(client):
+    name = no_line_config(client)
+    job = client.post("/api/runs", json={"config": name, "save_video": False}, headers=WRITE).json()
+    run_id = finish(client, job["id"])["run_id"]
+    row = next(r for r in client.get("/api/runs").json() if r["run_id"] == run_id)
+    assert row["people_count"] == 1 and row["not_counted"] == {"too_short": 0, "on_vehicle": 0} and row["evaluation"] is None
+    assert client.get(f"/api/runs/{run_id}").json()["checks"]
+    people = client.get(f"/api/runs/{run_id}/people").json()
+    assert [(p["track_id"], p["reason"]) for p in people] == [("1", "counted")]
+    assert client.get(f"/api/runs/{run_id}/events").json() == []
+    assert client.get(f"/api/runs/{run_id}/files/people.csv").status_code == 200
+
+
+def test_saving_a_config_with_no_lines_and_people_settings(client):
+    body = {**body_of(client, no_line_config(client)), "people": {"min_seconds": 2.5, "exclude_riders": False, "rider_share": 0.5}}
+    assert client.put("/api/configs/noline", json=body, headers=WRITE).status_code == 200
+    saved = pipeline.load_config(client.root / "configs/noline.yaml")
+    assert saved["lines"] == [] and saved["people"] == {"min_seconds": 2.5, "exclude_riders": False, "rider_share": 0.5}
+
+
+def test_draft_for_a_new_recording_opens_with_no_line(client):
+    draft = client.get("/api/configs/draft?video=dev.avi").json()
+    assert draft["lines"] == [] and draft["people"]["min_seconds"] == 1.0 and draft["line_defaults"]["band_px"] >= 0
+
+
+def test_test_recording_refuses_people_tuning(client):
+    tuned = {**body_of(client, "test_cfg"), "people": {"min_seconds": 5, "exclude_riders": True, "rider_share": 0.5}}
+    assert client.put("/api/configs/test_cfg", json=tuned, headers=WRITE).status_code == 409
+
+
+def test_hand_count_upload_scores_the_people_count(client):
+    run_id = finished_run(client)
+    hand = b"clip_id,frame,t_sec,annotator,notes\nLOC1_dev,0,0,AZ,\nLOC1_dev,20,2,AZ,\n"
+    r = post_labels(client, run_id, hand, name="dev_people.csv")
+    assert r.status_code == 200 and (r.json()["hand_count"], r.json()["system_count"], r.json()["count_error"]) == (2, 1, -1)
+    detail = client.get(f"/api/runs/{run_id}").json()
+    assert detail["people_evaluation"]["abs_pct_error"] == 50.0 and len(detail["people_matches"]) == 2
+    assert next(x for x in client.get("/api/runs").json() if x["run_id"] == run_id)["evaluation"]["count_error"] == -1
+
+
+def test_hand_count_for_another_clip_is_refused(client):
+    run_id = finished_run(client)
+    hand = b"clip_id,frame,t_sec,annotator,notes\nOTHER_clip,0,0,AZ,\n"
+    assert post_labels(client, run_id, hand, name="other_people.csv").status_code == 400
 
 
 # ---- evaluation -----------------------------------------------------------

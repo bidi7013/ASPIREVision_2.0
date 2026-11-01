@@ -2,10 +2,11 @@
 
 Outputs (one folder per run, runs/<run_id>/), see docs/week1_definitions.md §4:
   manifest.json   what was run: config, hashes, versions, timing
-  tracks.csv      per-frame trajectory points (one row per track per frame)
-  events.csv      line-crossing events  <- the SINGLE SOURCE OF TRUTH for counts
+  tracks.csv      per-frame points (one row per track per frame)
+  people.csv      one row per track: counted or not, and why  <- SINGLE SOURCE OF TRUTH for the people count
+  events.csv      line-crossing events, if the config has lines <- SINGLE SOURCE OF TRUTH for crossings
   occupancy.csv   per-frame zone occupancy
-  summary.json    totals DERIVED from events.csv / occupancy.csv (never counted separately)
+  summary.json    totals DERIVED from people.csv / events.csv / occupancy.csv (never counted separately)
   annotated.webm  optional visual check (VP8, so browsers can play it)
 """
 from __future__ import annotations
@@ -26,9 +27,11 @@ import yaml
 
 from .counting import LineCounter, Zone, anchor_points
 from .detectors import build_detector
+from .people import VEHICLE_CLASSES, feet_on_vehicle, settings_of, write_people
 from .trackers import build_tracker
 
-TRACK_FIELDS = ["run_id", "frame", "t_sec", "track_id", "x1", "y1", "x2", "y2", "anchor_x", "anchor_y", "conf"]
+TRACK_FIELDS = ["run_id", "frame", "t_sec", "track_id", "x1", "y1", "x2", "y2", "anchor_x", "anchor_y", "conf",
+                "on_vehicle"]
 EVENT_FIELDS = ["run_id", "event_id", "frame", "t_sec", "line_id", "direction", "track_id", "anchor_x", "anchor_y"]
 OCC_FIELDS = ["run_id", "frame", "t_sec", "zone_id", "occupancy"]
 
@@ -92,7 +95,7 @@ def summarise(run_dir: Path) -> dict:
         track_ids = {r["track_id"] for r in csv.DictReader(f)}
 
     crossings: dict[str, dict[str, int]] = {}
-    for ln in manifest["config"]["lines"]:
+    for ln in manifest["config"].get("lines", []):
         crossings[ln["id"]] = {ln["positive_label"]: 0, ln["negative_label"]: 0}
     for e in events:
         crossings.setdefault(e["line_id"], {}).setdefault(e["direction"], 0)
@@ -106,14 +109,21 @@ def summarise(run_dir: Path) -> dict:
             "max": int(max(vals)) if vals else 0,
             "frames": len(vals),
         }
+    people = {}
+    if (run_dir / "people.csv").is_file():  # runs from before the people count don't have it
+        with open(run_dir / "people.csv", newline="", encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+        people = {"people_count": sum(int(r["counted"]) for r in rows),
+                  "not_counted": {reason: sum(r["reason"] == reason for r in rows) for reason in ("too_short", "on_vehicle")}}
     return {
         "run_id": manifest["run_id"],
+        **people,
         "crossings": crossings,
         "total_crossing_events": len(events),
         "occupancy": occupancy,
         "unique_track_ids": len(track_ids),
-        "_note": "unique_track_ids is a tracker diagnostic, NOT a pedestrian count "
-        "(ID switches create extra IDs). Use crossings for counts.",
+        "_note": "people_count is person appearances, from filtered tracks in people.csv; someone who leaves and "
+        "returns counts twice. unique_track_ids is an unfiltered tracker diagnostic, NOT a people count.",
     }
 
 
@@ -122,7 +132,7 @@ def draw_overlay(frame, cfg, xyxy, tids, anchors, trails, totals):
     for z in cfg.get("zones", []):
         pts = np.array(z["polygon"], dtype=np.int32)
         cv2.polylines(frame, [pts], True, (255, 200, 0), 2 * s)
-    for ln in cfg["lines"]:
+    for ln in cfg.get("lines", []):
         cv2.line(frame, tuple(map(int, ln["p1"])), tuple(map(int, ln["p2"])), (0, 0, 255), 2 * s)
     for (x1, y1, x2, y2), tid, a in zip(xyxy, tids, anchors):
         # seeded by track ID, so each track keeps the same colour in every frame
@@ -172,7 +182,11 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
     run_dir = out_root / run_id
     run_dir.mkdir(parents=True, exist_ok=False)  # never overwrite an earlier run
 
-    detector = build_detector(cfg["detector"])
+    people = settings_of(cfg)
+    detector_cfg = dict(cfg["detector"])
+    if people["exclude_riders"]:  # also find motorcycles and bicycles, only to spot riders; they are never tracked
+        detector_cfg["classes"] = sorted({*detector_cfg.get("classes", [0]), *VEHICLE_CLASSES})
+    detector = build_detector(detector_cfg)
     tracker = build_tracker(cfg["tracker"], fps=fps)
     anchor_mode = cfg.get("anchor", "bottom_center")
     counters = [
@@ -182,7 +196,7 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
             band_px=float(ln.get("band_px", 8)), segment_margin_px=float(ln.get("segment_margin_px", 10)),
             min_track_hits=int(ln.get("min_track_hits", 3)), cooldown_frames=int(ln.get("cooldown_frames", 10)),
         )
-        for ln in cfg["lines"]
+        for ln in cfg.get("lines", [])
     ]
     zones = [Zone(z["id"], [tuple(p) for p in z["polygon"]]) for z in cfg.get("zones", [])]
     totals = {c.line_id: {c.positive_label: 0, c.negative_label: 0} for c in counters}
@@ -218,6 +232,9 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
             # time detection and tracking separately: the manifest reports each cost per frame
             a = time.perf_counter()
             xyxy, conf, cls = detector(frame)
+            is_vehicle = np.isin(cls, VEHICLE_CLASSES) if people["exclude_riders"] else np.zeros(len(cls), dtype=bool)
+            vehicles = xyxy[is_vehicle]
+            xyxy, conf, cls = xyxy[~is_vehicle], conf[~is_vehicle], cls[~is_vehicle]
             b = time.perf_counter()
             xyxy, conf, tids = tracker.update(xyxy, conf, cls)
             c = time.perf_counter()
@@ -225,12 +242,13 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
             t_trk += c - b
 
             anchors = anchor_points(xyxy, anchor_mode)
-            for box, cf, tid, an in zip(xyxy, conf, tids, anchors):
+            on_vehicle = feet_on_vehicle(anchors, vehicles)
+            for box, cf, tid, an, ov in zip(xyxy, conf, tids, anchors, on_vehicle):
                 w_tr.writerow(dict(run_id=run_id, frame=frame_idx, t_sec=t_sec, track_id=int(tid),
                                    x1=round(float(box[0]), 1), y1=round(float(box[1]), 1),
                                    x2=round(float(box[2]), 1), y2=round(float(box[3]), 1),
                                    anchor_x=round(float(an[0]), 1), anchor_y=round(float(an[1]), 1),
-                                   conf=round(float(cf), 3)))
+                                   conf=round(float(cf), 3), on_vehicle=int(ov)))
                 trails.setdefault(int(tid), []).append((float(an[0]), float(an[1])))
                 trails[int(tid)] = trails[int(tid)][-40:]  # only the recent path is drawn
 
@@ -279,6 +297,7 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
         "detector_backend": detector.name,
         "detector_device": getattr(detector, "device", "cpu"),
         "tracker": tracker.name,
+        "people_settings": people,
         "timing": {"wall_sec": round(wall, 2), "throughput_fps": round(frame_idx / wall, 2) if wall else None,
                    "detector_ms_per_frame": round(1000 * t_det / max(frame_idx, 1), 2),
                    "tracker_ms_per_frame": round(1000 * t_trk / max(frame_idx, 1), 2)},
@@ -286,8 +305,9 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
         "units": "image-space pixels; no ground-plane calibration applied",
     }
     (run_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    write_people(run_dir, run_id, fps, people)
     summary = summarise(run_dir)
     (run_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     print(f"done: {frame_idx} frames in {wall:.1f}s ({manifest['timing']['throughput_fps']} fps) -> {run_dir}")
-    print(json.dumps(summary["crossings"]))
+    print(json.dumps({"people_count": summary["people_count"], "not_counted": summary["not_counted"], "crossings": summary["crossings"]}))
     return run_dir

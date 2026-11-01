@@ -100,17 +100,25 @@ export function NewRunPage() {
   const addLine = () => {
     if (!cfg || !video?.width || !video.height) return;
     const id = nextId('L', cfg.lines.map((l) => l.id));
-    const x = Math.round(video.width * 0.4);
-    // a new line copies the first line's settings, so test recordings stay locked to them
-    const fresh: Line = { ...cfg.lines[0], id, p1: [x, Math.round(video.height * 0.8)], p2: [x, Math.round(video.height * 0.2)] };
+    const x = Math.round(video.width * (cfg.lines.length ? 0.4 : 0.5));
+    // a new line copies the existing settings, so test recordings stay locked to them
+    const fresh: Line = {
+      positive_label: 'left_to_right',
+      negative_label: 'right_to_left',
+      ...cfg.line_defaults,
+      ...cfg.lines[0],
+      id,
+      p1: [x, Math.round(video.height * 0.8)],
+      p2: [x, Math.round(video.height * 0.2)],
+    };
     edit({ lines: [...cfg.lines, fresh] });
     setSelectedLine(id);
   };
   const removeLine = () => {
-    if (!cfg || !line || cfg.lines.length < 2) return;
+    if (!cfg || !line) return;
     const rest = cfg.lines.filter((l) => l.id !== line.id);
     edit({ lines: rest });
-    setSelectedLine(rest[0].id);
+    setSelectedLine(rest[0]?.id ?? null);
   };
 
   const startZone = () => setDrawing([]);
@@ -142,13 +150,9 @@ export function NewRunPage() {
         base,
         conf: d.conf,
         tracker: d.tracker,
-        lines: cfg.lines.map((l) => ({
-          ...l,
-          band_px: d.lines[0].band_px,
-          segment_margin_px: d.lines[0].segment_margin_px,
-          min_track_hits: d.lines[0].min_track_hits,
-          cooldown_frames: d.lines[0].cooldown_frames,
-        })),
+        people: d.people,
+        line_defaults: d.line_defaults,
+        lines: cfg.lines.map((l) => ({ ...l, ...d.line_defaults })),
       });
     } catch (e) {
       setError((e as Error).message);
@@ -166,6 +170,7 @@ export function NewRunPage() {
         base: isNew ? cfg.base : undefined,
         conf: cfg.conf,
         tracker: cfg.tracker,
+        people: cfg.people,
         lines: cfg.lines,
         zones: cfg.zones,
       });
@@ -271,10 +276,20 @@ export function NewRunPage() {
           )}
         </section>
 
+        {cfg && !line && (
+          <section className="card">
+            <h2>Counting line (optional)</h2>
+            <div className="sub">Not needed for the people count.</div>
+            <button className="btn l w" style={{ marginTop: 10 }} onClick={addLine}>
+              Add a counting line
+            </button>
+          </section>
+        )}
+
         {cfg && line && (
           <section className="card">
             <div className="row">
-              <h2>Counting line {line.id}</h2>
+              <h2>Counting line {line.id} (optional)</h2>
             </div>
             <div className="sub">Drag the handles on the frame, or the line itself</div>
             {cfg.lines.length > 1 && (
@@ -310,11 +325,11 @@ export function NewRunPage() {
               <button className="btn l" onClick={flip}>
                 Swap direction
               </button>
-              <button className="btn l" onClick={cfg.lines.length > 1 ? removeLine : addLine}>
-                {cfg.lines.length > 1 ? 'Remove line' : 'Add a line'}
+              <button className="btn l" onClick={removeLine}>
+                Remove line
               </button>
             </div>
-            {cfg.lines.length > 1 && cfg.lines.length < 8 && (
+            {cfg.lines.length < 8 && (
               <button className="btn l w" style={{ marginTop: 8 }} onClick={addLine}>
                 Add a line
               </button>
@@ -324,7 +339,7 @@ export function NewRunPage() {
 
         {cfg && (
           <section className="card">
-            <h2>Occupancy zones</h2>
+            <h2>Occupancy zones (optional)</h2>
             <div className="sub">
               {drawing
                 ? `Click each corner on the frame. ${drawing.length} so far; at least 3 needed.`
@@ -428,10 +443,10 @@ export function NewRunPage() {
         )}
         {video && cfg && (
           <div className="topbar beside">
-            <span className="pill">Place the line on {video.name}</span>
+            <span className="pill">{video.name}</span>
           </div>
         )}
-        {cfg && !drawing && <div className="hint">Keep lines clear of poles and other fixed objects, and put them where people walk across.</div>}
+        {cfg && !drawing && cfg.lines.length > 0 && <div className="hint">Keep lines clear of poles and other fixed objects, and put them where people walk across.</div>}
 
         <section className="glass dark p-set">
           <h3>Settings</h3>
@@ -468,6 +483,10 @@ export function NewRunPage() {
                   <span className="sub">Min. confidence</span>
                   <input type="number" step="0.05" min="0.01" max="0.95" disabled={locked} value={cfg.conf} onChange={(e) => edit({ conf: num(e.target.value, cfg.conf) })} />
                 </label>
+                <label className="f">
+                  <span className="sub">Min. time seen (s)</span>
+                  <input type="number" step="0.5" min="0" disabled={locked} value={cfg.people.min_seconds} onChange={(e) => edit({ people: { ...cfg.people, min_seconds: num(e.target.value, cfg.people.min_seconds) } })} />
+                </label>
                 {line && (
                   <>
                     <label className="f">
@@ -485,6 +504,10 @@ export function NewRunPage() {
                   </>
                 )}
               </div>
+              <label className="switch">
+                <input type="checkbox" disabled={locked} checked={cfg.people.exclude_riders} onChange={(e) => edit({ people: { ...cfg.people, exclude_riders: e.target.checked } })} />
+                Leave out motorcycle riders and cyclists
+              </label>
               <details>
                 <summary>More tracker settings</summary>
                 <div className="grid2" style={{ marginTop: 8 }}>

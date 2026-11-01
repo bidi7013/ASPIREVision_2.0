@@ -23,7 +23,7 @@ matplotlib.use("Agg")  # render plots to images; no display window needed
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from .evaluate import evaluate  # noqa: E402
+from .evaluate import evaluate, evaluate_people, label_kind  # noqa: E402
 
 PALETTE = ["#2a78d6", "#d9632b", "#2f9e6a", "#8e5bd6"]
 
@@ -65,7 +65,7 @@ def _trajectory_plot(manifest, tracks, events):
     for z in cfg.get("zones", []):
         poly = np.array(z["polygon"] + [z["polygon"][0]])
         ax.plot(poly[:, 0], poly[:, 1], "--", color="#e0a800", lw=2, label=f"zone {z['id']}")
-    for ln in cfg["lines"]:
+    for ln in cfg.get("lines", []):
         ax.plot([ln["p1"][0], ln["p2"][0]], [ln["p1"][1], ln["p2"][1]], color="#d11", lw=3, label=f"line {ln['id']}")
     labels = sorted({e["direction"] for e in events})
     for k, d in enumerate(labels):
@@ -80,34 +80,44 @@ def _trajectory_plot(manifest, tracks, events):
     return _fig_to_b64(fig)
 
 
-def _timeseries_plot(manifest, events, occ):
+def _timeseries_plot(manifest, events, occ, people):
     fps = manifest["video"]["fps"]
-    n = manifest["video"]["frames_processed"]
-    t_end = n / fps
-    fig, axes = plt.subplots(2, 1, figsize=(8, 4.6), sharex=True)
-    ax = axes[0]
-    labels = sorted({e["direction"] for e in events}) or []
-    for k, d in enumerate(labels):
-        ts = sorted(float(e["t_sec"]) for e in events if e["direction"] == d)
-        # cumulative count: steps up by one at each event, held flat to the end of the video
-        ax.step([0] + ts + [t_end], [0] + list(range(1, len(ts) + 1)) + [len(ts)], where="post",
-                color=PALETTE[k % len(PALETTE)], lw=2, label=d)
-    ax.set_ylabel("cumulative crossings")
-    ax.legend(fontsize=8, frameon=False)
+    t_end = manifest["video"]["frames_processed"] / fps
+    rows = 1 + bool(events) + bool(occ)
+    fig, axes = plt.subplots(rows, 1, figsize=(8, 2.3 * rows), sharex=True, squeeze=False)
+    axes = list(axes[:, 0])
+    ax = axes.pop(0)
+    first = sorted(float(r["first_t_sec"]) for r in people if int(r["counted"]))
+    ax.step([0] + first + [t_end], [0] + list(range(1, len(first) + 1)) + [len(first)], where="post", color=PALETTE[1], lw=2)
+    ax.set_ylabel("people counted")
     ax.grid(alpha=0.25)
-    ax = axes[1]
-    for k, zid in enumerate(sorted({r["zone_id"] for r in occ})):
-        rows = [r for r in occ if r["zone_id"] == zid]
-        ax.plot([float(r["t_sec"]) for r in rows], [int(r["occupancy"]) for r in rows],
-                color=PALETTE[(k + 2) % len(PALETTE)], lw=1.5, label=f"zone {zid}")
-    ax.set_ylabel("people in zone")
-    ax.set_xlabel("time (s)")
-    ax.yaxis.get_major_locator().set_params(integer=True)
-    ax.legend(fontsize=8, frameon=False)
-    ax.grid(alpha=0.25)
-    for a in axes:
-        for s in ("top", "right"):
-            a.spines[s].set_visible(False)
+    used = [ax]
+    if events:
+        ax = axes.pop(0)
+        for k, d in enumerate(sorted({e["direction"] for e in events})):
+            ts = sorted(float(e["t_sec"]) for e in events if e["direction"] == d)
+            # cumulative count: steps up by one at each event, held flat to the end of the video
+            ax.step([0] + ts + [t_end], [0] + list(range(1, len(ts) + 1)) + [len(ts)], where="post",
+                    color=PALETTE[k % len(PALETTE)], lw=2, label=d)
+        ax.set_ylabel("cumulative crossings")
+        ax.legend(fontsize=8, frameon=False)
+        ax.grid(alpha=0.25)
+        used.append(ax)
+    if occ:
+        ax = axes.pop(0)
+        for k, zid in enumerate(sorted({r["zone_id"] for r in occ})):
+            rows_z = [r for r in occ if r["zone_id"] == zid]
+            ax.plot([float(r["t_sec"]) for r in rows_z], [int(r["occupancy"]) for r in rows_z],
+                    color=PALETTE[(k + 2) % len(PALETTE)], lw=1.5, label=f"zone {zid}")
+        ax.set_ylabel("people in zone")
+        ax.yaxis.get_major_locator().set_params(integer=True)
+        ax.legend(fontsize=8, frameon=False)
+        ax.grid(alpha=0.25)
+        used.append(ax)
+    used[-1].set_xlabel("time (s)")
+    for a in used:
+        for side in ("top", "right"):
+            a.spines[side].set_visible(False)
     return _fig_to_b64(fig)
 
 
@@ -132,6 +142,13 @@ def consistency_checks(run_dir: Path) -> list[tuple[str, bool, str]]:
         vals = [int(r["occupancy"]) for r in occ if r["zone_id"] == zid]
         ok = (max(vals) if vals else 0) == z["max"]
         checks.append((f"zone {zid} max: summary.json vs occupancy.csv", ok, f"{z['max']} vs {max(vals) if vals else 0}"))
+    if "people_count" in summary:
+        people = _read(run_dir / "people.csv")
+        counted = sum(int(r["counted"]) for r in people)
+        checks.append(("people count: summary.json vs people.csv", counted == summary["people_count"], f"{summary['people_count']} vs {counted}"))
+        tracked = {r["track_id"] for r in _read(run_dir / "tracks.csv")}
+        listed = [r["track_id"] for r in people]
+        checks.append(("every track has one decision: people.csv vs tracks.csv", sorted(listed) == sorted(tracked), f"{len(listed)} vs {len(tracked)}"))
     return checks
 
 
@@ -161,7 +178,7 @@ def _table(rows, cols):
 def build_report(run_dir, annotations=None) -> Path:
     run_dir = Path(run_dir)
     if annotations:
-        evaluate(run_dir, annotations)
+        (evaluate_people if label_kind(annotations) == "people" else evaluate)(run_dir, annotations)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     summary = json.loads((run_dir / "summary.json").read_text(encoding="utf-8"))
     events = _read(run_dir / "events.csv")
@@ -169,11 +186,18 @@ def build_report(run_dir, annotations=None) -> Path:
     tracks = _read(run_dir / "tracks.csv")
     ev_path = run_dir / "evaluation.json"
     evaluation = json.loads(ev_path.read_text(encoding="utf-8")) if ev_path.exists() else None
+    people_path = run_dir / "people.csv"
+    people = _read(people_path) if people_path.exists() else []
+    pev_path = run_dir / "people_evaluation.json"
+    people_eval = json.loads(pev_path.read_text(encoding="utf-8")) if pev_path.exists() else None
 
     # tiles: computed from events.csv directly (summary.json is cross-checked below)
     recount = Counter((e["line_id"], e["direction"]) for e in events)
     tiles = []
-    for ln in manifest["config"]["lines"]:
+    if "people_count" in summary:
+        nc = summary["not_counted"]
+        tiles.append(("people count", summary["people_count"], f"person appearances, {nc['too_short']} too short, {nc['on_vehicle']} riders left out"))
+    for ln in manifest["config"].get("lines", []):
         for d in (ln["positive_label"], ln["negative_label"]):
             tiles.append((f"{ln['id']} · {d}", recount.get((ln["id"], d), 0), "crossing events"))
     for zid, z in summary["occupancy"].items():
@@ -190,10 +214,18 @@ def build_report(run_dir, annotations=None) -> Path:
     checks_html = _table([{"check": c, "result": "PASS" if ok else "FAIL", "values": v} for c, ok, v in checks],
                          ["check", "result", "values"]).replace(">PASS<", " class='ok'>PASS<").replace(">FAIL<", " class='bad'>FAIL<")
 
-    eval_html = "<p class='sub'>No annotations evaluated yet. Run <code>scripts/evaluate.py</code> with an annotation CSV.</p>"
-    if evaluation:
-        o = evaluation["overall"]
+    eval_html = "<p class='sub'>Not evaluated yet. Run <code>scripts/evaluate.py</code> with a hand count.</p>"
+    if people_eval:
+        pct = people_eval["abs_pct_error"]
         eval_html = (
+            f"<p class='sub'>Hand count: {html.escape(people_eval['labels'])}</p>"
+            f"<p>Hand count {people_eval['hand_count']}, system {people_eval['system_count']}, error {people_eval['count_error']:+d}"
+            f"{f' ({pct}%)' if pct is not None else ''}. Compared by time only: {people_eval['extra']} extra, {people_eval['missed']} missed.</p>"
+        )
+    if evaluation:
+        eval_html = "" if not people_eval else eval_html
+        o = evaluation["overall"]
+        eval_html += (
             f"<p class='sub'>Annotations: {html.escape(evaluation['annotations'])} · match tolerance ±{evaluation['tolerance_frames']} frames"
             f" · overall count error {o['count_error']:+d} (sum of |per-direction error| = {o['sum_abs_direction_error']})"
             f" · precision {o['precision']} · recall {o['recall']}</p>"
@@ -213,15 +245,16 @@ def build_report(run_dir, annotations=None) -> Path:
 <h1>ASPIRE-Vision run dashboard</h1>
 <div class="sub">run {html.escape(manifest['run_id'])} · {html.escape(v['path'])} · {v['frames_processed']} frames @ {v['fps']:.1f} fps ·
 detector {html.escape(manifest['detector_backend'])} ({html.escape(Path(manifest['config']['detector']['model']).name)}) · tracker {html.escape(manifest['tracker'])} · config {manifest['config_hash']}</div>
-<div class="note">Counts are <b>crossing events</b> (one person may legitimately produce several). Occupancy is people inside the zone per frame.
-Track IDs are temporary, within this recording only. All positions are image-space pixels — no physical speed or density is implied.</div>
+<div class="note">The <b>people count</b> is person appearances in this video: someone who leaves and returns counts twice. It is an estimate; see Evaluation for its measured error.
+Track IDs are temporary, within this recording only. All positions are image-space pixels, so no physical speed or density is implied.</div>
 <div class="tiles">{tiles_html}</div>
-<h2>Trajectories and crossing events</h2><div class="card"><img alt="trajectories" src="data:image/png;base64,{_trajectory_plot(manifest, tracks, events)}"></div>
-<h2>Over time</h2><div class="card"><img alt="time series" src="data:image/png;base64,{_timeseries_plot(manifest, events, occ)}"></div>
-<h2>Evaluation against annotations</h2><div class="card">{eval_html}</div>
+<h2>Where people were seen</h2><div class="card"><img alt="trajectories" src="data:image/png;base64,{_trajectory_plot(manifest, tracks, events)}"></div>
+<h2>Over time</h2><div class="card"><img alt="time series" src="data:image/png;base64,{_timeseries_plot(manifest, events, occ, people)}"></div>
+<h2>Evaluation against labels</h2><div class="card">{eval_html}</div>
 <h2>Consistency: dashboard vs event log vs export — <span class="{'ok' if all_ok else 'bad'}">{'ALL PASS' if all_ok else 'FAILED'}</span></h2>
 <div class="card">{checks_html}</div>
-<h2>Event log ({len(events)} events)</h2><div class="card">{_table(events, ['event_id','frame','t_sec','line_id','direction','track_id','anchor_x','anchor_y'])}</div>
+<h2>People ({sum(int(r['counted']) for r in people)} counted, {len(people)} tracks)</h2><div class="card">{_table(people, ['track_id','first_frame','first_t_sec','seconds','on_vehicle_share','counted','reason'])}</div>
+<h2>Crossing events ({len(events)})</h2><div class="card">{_table(events, ['event_id','frame','t_sec','line_id','direction','track_id','anchor_x','anchor_y'])}</div>
 <h2>Run manifest</h2><div class="card"><details><summary>config, versions, hashes</summary><pre>{html.escape(json.dumps(manifest, indent=2))}</pre></details></div>
 </main></body></html>"""
     out = run_dir / "dashboard.html"

@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router';
 import { api } from '../api';
 import { useAsync } from '../lib/useAsync';
 import { useJobs } from '../lib/jobs';
-import { fmtDate, fmtDevice, fmtRate, runHash } from '../lib/format';
+import { fmtDate, fmtDevice, fmtSigned, runHash } from '../lib/format';
 
 function ActiveJobs() {
   const { jobs, refresh } = useJobs();
@@ -40,7 +40,7 @@ export function RunsPage() {
   const latest = rows[0];
 
   const videos = useMemo(() => new Set(rows.map((r) => r.video)).size, [rows]);
-  const evaluated = rows.filter((r) => r.overall).length;
+  const evaluated = rows.filter((r) => r.evaluation).length;
 
   useEffect(() => {
     document.title = 'Runs | ASPIRE-Vision';
@@ -63,7 +63,7 @@ export function RunsPage() {
               <dd>{videos}</dd>
             </div>
             <div>
-              <dt>Scored against labels</dt>
+              <dt>Checked against a hand count</dt>
               <dd>{evaluated}</dd>
             </div>
           </dl>
@@ -108,7 +108,7 @@ export function RunsPage() {
                     <th>Run</th>
                     <th>Started</th>
                     <th>Recording</th>
-                    <th>Crossings</th>
+                    <th>People</th>
                     <th>Device</th>
                     <th>Speed</th>
                     <th>Accuracy</th>
@@ -126,10 +126,10 @@ export function RunsPage() {
                       <td>{runHash(r.run_id)}</td>
                       <td>{fmtDate(r.created_utc)}</td>
                       <td>{r.video}</td>
-                      <td>{r.total_crossings ?? 'n/a'}</td>
+                      <td>{r.people_count ?? 'Not calculated'}</td>
                       <td>{fmtDevice(r.device)}</td>
                       <td>{r.fps ? `${r.fps.toFixed(1)} fps` : 'n/a'}</td>
-                      <td>{r.overall ? `P ${fmtRate(r.overall.precision)}, R ${fmtRate(r.overall.recall)}` : 'Not evaluated'}</td>
+                      <td>{r.evaluation ? `Error ${fmtSigned(r.evaluation.count_error)}${r.evaluation.abs_pct_error != null ? ` (${r.evaluation.abs_pct_error}%)` : ''}` : 'Not evaluated'}</td>
                     </tr>
                   ))}
                 </tbody>

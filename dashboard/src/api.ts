@@ -1,4 +1,4 @@
-import type { ConfigListItem, ConfigView, Evaluation, EventRow, Health, Job, RunDetail, RunRow, VideoEntry } from './types';
+import type { ConfigListItem, ConfigView, EventRow, Health, Job, PersonRow, RunDetail, RunRow, VideoEntry } from './types';
 
 export class ApiError extends Error {
   status: number;
@@ -52,6 +52,7 @@ export interface ConfigBody {
   base?: string | null;
   conf: number;
   tracker: ConfigView['tracker'];
+  people: ConfigView['people'];
   lines: ConfigView['lines'];
   zones: ConfigView['zones'];
 }
@@ -74,13 +75,14 @@ export const api = {
   cancelJob: (id: string) => request<Job>(`/api/jobs/${id}/cancel`, { method: 'POST' }),
   runs: () => request<RunRow[]>('/api/runs'),
   run: (id: string) => request<RunDetail>(`/api/runs/${enc(id)}`),
+  people: (id: string) => request<PersonRow[]>(`/api/runs/${enc(id)}/people`),
   events: (id: string) => request<EventRow[]>(`/api/runs/${enc(id)}/events`),
   occupancy: (id: string) => request<Record<string, number[]>>(`/api/runs/${enc(id)}/occupancy`),
   fileUrl: (id: string, name: string, download = false) => `/api/runs/${enc(id)}/files/${name}${download ? '?download=true' : ''}`,
-  evaluate: (id: string, file: File, tolSec: number) => {
+  evaluate: (id: string, file: File, tolSec?: number) => {
     const form = new FormData();
     form.append('labels', file);
-    form.append('tol_sec', String(tolSec));
-    return request<Evaluation>(`/api/runs/${enc(id)}/evaluation`, { method: 'POST', body: form });
+    if (tolSec) form.append('tol_sec', String(tolSec));
+    return request<unknown>(`/api/runs/${enc(id)}/evaluation`, { method: 'POST', body: form });
   },
 };

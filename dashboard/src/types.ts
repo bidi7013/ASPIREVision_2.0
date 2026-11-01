@@ -51,6 +51,14 @@ export interface TrackerConfig {
   minimum_consecutive_frames: number;
 }
 
+export interface PeopleSettings {
+  min_seconds: number;
+  exclude_riders: boolean;
+  rider_share: number;
+}
+
+export type LineSettings = Pick<Line, 'band_px' | 'segment_margin_px' | 'min_track_hits' | 'cooldown_frames'>;
+
 export interface ConfigListItem {
   name: string;
   video?: string;
@@ -67,6 +75,8 @@ export interface ConfigView {
   base?: string | null;
   conf: number;
   tracker: TrackerConfig;
+  people: PeopleSettings;
+  line_defaults: LineSettings;
   lines: Line[];
   zones: Zone[];
 }
@@ -103,6 +113,38 @@ export interface Evaluation {
   overall: EvalRow & { sum_abs_direction_error: number };
 }
 
+export interface PeopleEvaluation {
+  labels: string;
+  tolerance_frames: number;
+  hand_count: number;
+  system_count: number;
+  count_error: number;
+  abs_pct_error: number | null;
+  matched_by_time: number;
+  extra: number;
+  missed: number;
+}
+
+export interface PeopleMatchRow {
+  status: 'matched' | 'missed' | 'extra';
+  label_frame: string;
+  system_frame: string;
+  track_id: string;
+}
+
+// One row of people.csv; every value is the CSV's text.
+export interface PersonRow {
+  track_id: string;
+  first_frame: string;
+  last_frame: string;
+  first_t_sec: string;
+  frames_seen: string;
+  seconds: string;
+  on_vehicle_share: string;
+  counted: string;
+  reason: string;
+}
+
 export interface MatchRow {
   line_id: string;
   direction: string;
@@ -123,10 +165,12 @@ export interface RunRow {
   device: string | null;
   backend: string | null;
   fps: number | null;
+  people_count: number | null;
+  not_counted: { too_short: number; on_vehicle: number } | null;
   crossings: Record<string, Record<string, number>>;
   total_crossings: number | null;
   has_video: boolean;
-  overall: EvalRow | null;
+  evaluation: PeopleEvaluation | null;
 }
 
 export interface Manifest {
@@ -139,7 +183,7 @@ export interface Manifest {
     location_code?: string;
     detector: { model: string; conf?: number; iou?: number; imgsz?: number; device?: string };
     tracker: Record<string, unknown>;
-    lines: Line[];
+    lines?: Line[];
     zones?: Zone[];
   };
   video: { path: string; fps: number; frames_reported: number; frames_processed: number; width: number; height: number };
@@ -147,11 +191,14 @@ export interface Manifest {
   detector_backend: string;
   detector_device?: string | null;
   tracker: string;
+  people_settings?: PeopleSettings;
   timing: { wall_sec: number; throughput_fps: number | null; detector_ms_per_frame: number; tracker_ms_per_frame: number };
   versions: Record<string, string>;
 }
 
 export interface Summary {
+  people_count?: number;
+  not_counted?: { too_short: number; on_vehicle: number };
   crossings: Record<string, Record<string, number>>;
   total_crossing_events: number;
   occupancy: Record<string, { mean: number; max: number; frames: number }>;
@@ -165,6 +212,8 @@ export interface RunDetail {
   checks: { check: string; ok: boolean; values: string }[];
   evaluation: Evaluation | null;
   matches: MatchRow[];
+  people_evaluation: PeopleEvaluation | null;
+  people_matches: PeopleMatchRow[];
   recording: RecordingLog | null;
   video_available: boolean;
   files: string[];

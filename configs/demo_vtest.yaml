@@ -21,6 +21,11 @@ tracker:
   minimum_matching_threshold: 0.8
   minimum_consecutive_frames: 1
 
+people:
+  min_seconds: 1.0               # tracks seen for less are treated as false detections or fragments
+  exclude_riders: true           # motorcycle riders and cyclists are not counted
+  rider_share: 0.5               # a track is a rider if its feet are on a vehicle in more than this share of frames
+
 anchor: bottom_center            # point of the box tested against lines/zones (≈ feet)
 
 lines:

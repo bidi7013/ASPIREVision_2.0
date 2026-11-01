@@ -1,8 +1,9 @@
 export function fmtDuration(seconds: number | null | undefined): string {
   if (seconds == null) return 'Unknown';
-  if (seconds < 60) return `${seconds.toFixed(1)} s`;
-  const m = Math.floor(seconds / 60);
-  return `${m} min ${Math.round(seconds - m * 60)} s`;
+  const whole = Math.round(seconds); // rounded first, so 119.9 s reads 2 min and not "1 min 60 s"
+  if (whole < 60) return `${seconds.toFixed(1)} s`;
+  const m = Math.floor(whole / 60);
+  return whole % 60 ? `${m} min ${whole % 60} s` : `${m} min`;
 }
 
 export function fmtDate(iso: string): string {

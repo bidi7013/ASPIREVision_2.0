@@ -1,4 +1,3 @@
-import type { EventRow } from '../types';
 import { useCountUp } from '../lib/useAsync';
 
 const W = 308;
@@ -24,28 +23,31 @@ export function seriesOf(lines: { id: string; positive_label: string; negative_l
   );
 }
 
-export const eventKey = (e: EventRow) => `${e.line_id}/${e.direction}`;
+export interface ChartSeries {
+  key: string;
+  colour: string;
+  times: number[];
+}
 
 /**
- * Crossings over time, one step line per direction. The dashed marker shows where the
+ * A running total over time, one step line per series. The dashed marker shows where the
  * video is, and clicking anywhere jumps the video to that moment.
  */
-export function CrossingChart({
+export function StepChart({
   series,
-  events,
   duration,
   time,
   onSeek,
+  label,
 }: {
-  series: Series[];
-  events: EventRow[];
+  series: ChartSeries[];
   duration: number;
   time: number | null;
   onSeek?: (t: number) => void;
+  label: string;
 }) {
   const span = Math.max(duration, 1);
-  const byKey = series.map((s) => events.filter((e) => eventKey(e) === s.key).map((e) => Number(e.t_sec)));
-  const top = Math.max(2, ...byKey.map((list) => list.length));
+  const top = Math.max(2, ...series.map((s) => s.times.length));
   const x = (t: number) => L + ((W - L - R) * t) / span;
   const y = (n: number) => H - B - ((H - B - T) * n) / top;
   const path = (list: number[]) => {
@@ -62,7 +64,7 @@ export function CrossingChart({
       className="chart"
       viewBox={`0 0 ${W} ${H}`}
       role="img"
-      aria-label={onSeek ? 'Crossings over time by direction. Click to jump the video.' : 'Crossings over time by direction.'}
+      aria-label={onSeek ? `${label}. Click to jump the video.` : label}
       style={{ cursor: onSeek ? 'pointer' : 'default' }}
       onPointerDown={
         onSeek &&
@@ -81,36 +83,19 @@ export function CrossingChart({
           </text>
         </g>
       ))}
-      {ticks.map((s) => (
-        <text key={s} x={Math.min(x(s), W - R - 10)} y={H - 6} textAnchor="middle" fontSize="10.5" fill="#6D6578">
-          {s}s
+      {ticks.map((t) => (
+        <text key={t} x={Math.min(x(t), W - R - 10)} y={H - 6} textAnchor="middle" fontSize="10.5" fill="#6D6578">
+          {t}s
         </text>
       ))}
-      {byKey.map((list, i) => (
-        <path
-          key={series[i].key}
-          className="draw"
-          style={{ ['--d' as string]: `${0.35 + i * 0.12}s` }}
-          d={path(list)}
-          fill="none"
-          stroke={SERIES_COLOURS[i % SERIES_COLOURS.length]}
-          strokeWidth="2.2"
-          pathLength={1}
-        />
+      {series.map((s, i) => (
+        <path key={s.key} className="draw" style={{ ['--d' as string]: `${0.35 + i * 0.12}s` }} d={path(s.times)} fill="none" stroke={s.colour} strokeWidth="2.2" pathLength={1} />
       ))}
       {time != null && (
         <>
           <line x1={x(time)} x2={x(time)} y1={T} y2={H - B} stroke="#2C035B" strokeWidth="1.5" strokeDasharray="3 3" />
-          {byKey.map((list, i) => (
-            <circle
-              key={series[i].key}
-              cx={x(time)}
-              cy={y(list.filter((t) => t <= time).length)}
-              r="3.6"
-              fill={SERIES_COLOURS[i % SERIES_COLOURS.length]}
-              stroke="#fff"
-              strokeWidth="1.4"
-            />
+          {series.map((s) => (
+            <circle key={s.key} cx={x(time)} cy={y(s.times.filter((t) => t <= time).length)} r="3.6" fill={s.colour} stroke="#fff" strokeWidth="1.4" />
           ))}
         </>
       )}

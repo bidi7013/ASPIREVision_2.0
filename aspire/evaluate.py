@@ -1,6 +1,9 @@
-"""Compare predicted crossing events with human annotations.
+"""Compare the system's results with human labels.
 
-Two levels (docs/week1_definitions.md §5):
+People count (the main result): the system's count against an independent hand count, plus a
+rough guide to where they differ. It matches by time, not by who the person is.
+
+Crossings, for configs with lines. Two levels (docs/week1_definitions.md §5):
   1. COUNT error per line & direction: predicted total - annotated total.
      Cheap, but errors can cancel (one false + one missed event = "perfect").
   2. EVENT matching: each annotated crossing is matched one-to-one to a
@@ -73,7 +76,7 @@ def evaluate(run_dir, annotations_path, tol_sec: float = 1.0) -> dict:
         pred = list(csv.DictReader(f))
 
     groups = []
-    for ln in manifest["config"]["lines"]:
+    for ln in manifest["config"].get("lines", []):
         for d in (ln["positive_label"], ln["negative_label"]):
             groups.append((ln["id"], d))
 
@@ -127,4 +130,57 @@ def evaluate(run_dir, annotations_path, tol_sec: float = 1.0) -> dict:
                                           "track_id", "delta_frames"])
         w.writeheader()
         w.writerows(sorted(match_rows, key=lambda r: int(r["gt_frame"] or r["pred_frame"])))
+    return report
+
+
+PEOPLE_TOLERANCE_SEC = 3.0  # the system often first sees someone a moment after a person would
+
+
+def label_kind(path) -> str:
+    """Hand counts have no line_id column; crossing labels do."""
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        return "crossings" if "line_id" in (csv.DictReader(f).fieldnames or []) else "people"
+
+
+def evaluate_people(run_dir, labels_path, tol_sec: float = PEOPLE_TOLERANCE_SEC) -> dict:
+    run_dir = Path(run_dir)
+    manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    if not (run_dir / "people.csv").is_file():
+        raise ValueError("This run has no people count because it was made before that feature. Run it again first.")
+    fps = manifest["video"]["fps"]
+    n = manifest["video"]["frames_processed"]
+    tol = max(1, round(tol_sec * fps))
+    with open(labels_path, newline="", encoding="utf-8-sig") as f:
+        rows = [r for r in csv.DictReader(f) if any((v or "").strip() for v in r.values())]
+    if rows and not ({"frame"} <= set(rows[0]) or {"t_sec"} <= set(rows[0])):
+        raise ValueError(f"A hand count needs a frame or t_sec column; got {sorted(rows[0])}")
+    hand = sorted(f for f in (int(r["frame"]) if r.get("frame") not in (None, "") else round(float(r["t_sec"]) * fps)
+                              for r in rows) if f < n)
+    with open(run_dir / "people.csv", newline="", encoding="utf-8") as f:
+        counted = [r for r in csv.DictReader(f) if int(r["counted"])]
+    system = [int(r["first_frame"]) for r in counted]
+    pairs, missed, extra = match_events(hand, system, tol)
+    report = {
+        "run_id": manifest["run_id"],
+        "labels": str(labels_path).replace("\\", "/"),
+        "tolerance_frames": tol,
+        "frames_evaluated": n,
+        "hand_count": len(hand),
+        "system_count": len(system),
+        "count_error": len(system) - len(hand),
+        "abs_pct_error": round(100 * abs(len(system) - len(hand)) / len(hand), 1) if hand else None,
+        "matched_by_time": len(pairs),
+        "extra": len(extra),
+        "missed": len(missed),
+        "_note": "matched_by_time, extra and missed compare first-appearance times, not identities. They point at "
+        "likely errors to inspect; count_error and abs_pct_error are the score.",
+    }
+    match_rows = [dict(status="matched", label_frame=hand[i], system_frame=system[j], track_id=counted[j]["track_id"]) for i, j in pairs]
+    match_rows += [dict(status="missed", label_frame=hand[i], system_frame="", track_id="") for i in missed]
+    match_rows += [dict(status="extra", label_frame="", system_frame=system[j], track_id=counted[j]["track_id"]) for j in extra]
+    (run_dir / "people_evaluation.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    with open(run_dir / "people_matches.csv", "w", newline="", encoding="utf-8") as f:
+        w = csv.DictWriter(f, fieldnames=["status", "label_frame", "system_frame", "track_id"])
+        w.writeheader()
+        w.writerows(sorted(match_rows, key=lambda r: int(r["label_frame"] if r["label_frame"] != "" else r["system_frame"])))
     return report

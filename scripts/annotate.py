@@ -1,17 +1,23 @@
-"""Keyboard tool for annotating line crossings — INDEPENDENT of the model.
+"""Keyboard tool for making labels by hand — INDEPENDENT of the model.
 
-It shows only the raw video and the counting line(s); it never shows
-detections or tracks, so labels are not biased by predictions.
+It shows only the raw video; it never shows detections or tracks, so labels are not
+biased by predictions.
 
+Hand count of people (the default):
     python scripts/annotate.py --config configs/demo_vtest.yaml --annotator ADAM
+Press 1 once for each new person, at the frame they first clearly appear. Follow the
+counting rules in docs/week1_definitions.md §3.
+Output: annotations/<location_code>_<video stem>_people_<annotator>.csv
+
+Line crossings (optional, for a config with lines):
+    python scripts/annotate.py --config ... --annotator ADAM --crossings
+Press 1 or 2 at the frame the person's FEET pass the line.
+Output: annotations/<location_code>_<video stem>_crossings_<annotator>.csv
 
 Keys
   space      play / pause                  ,  .   step back / forward 1 frame
-  [  ]       back / forward 10 frames      l      cycle active line (if several)
-  1          log crossing: positive_label  2      log crossing: negative_label
+  [  ]       back / forward 10 frames      l      cycle active line (crossings only)
   u          undo last label               s      save          q   save and quit
-Log the frame where the person's FEET pass the line (see docs/week1_definitions.md §3).
-Output: annotations/<location_code>_<video stem>_crossings_<annotator>.csv
 """
 import argparse
 import csv
@@ -22,7 +28,8 @@ import cv2
 import numpy as np
 import yaml
 
-FIELDS = ["clip_id", "line_id", "direction", "frame", "t_sec", "annotator", "notes"]
+CROSSING_FIELDS = ["clip_id", "line_id", "direction", "frame", "t_sec", "annotator", "notes"]
+PEOPLE_FIELDS = ["clip_id", "frame", "t_sec", "annotator", "notes"]
 FIT_WIDTH = 1280  # large CCTV frames are shrunk to fit the screen unless --scale is given
 
 
@@ -63,12 +70,12 @@ class Frames:
         return cv2.imdecode(np.asarray(self.jpegs[index]), cv2.IMREAD_COLOR), index
 
 
-def save(path, rows):
+def save(path, rows, fields):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.DictWriter(f, fieldnames=FIELDS)
+        w = csv.DictWriter(f, fieldnames=fields)
         w.writeheader()
-        w.writerows(sorted(rows, key=lambda r: (int(r["frame"]), r["line_id"])))
+        w.writerows(sorted(rows, key=lambda r: (int(r["frame"]), r.get("line_id", ""))))
     print(f"saved {len(rows)} labels -> {path}")
 
 
@@ -78,19 +85,23 @@ def main():
     ap.add_argument("--video")
     ap.add_argument("--annotator", required=True, help="initials; use a different person from the developer if possible")
     ap.add_argument("--scale", type=float, help="display zoom (default: fit large frames to the screen)")
+    ap.add_argument("--crossings", action="store_true", help="label line crossings instead of counting people")
     a = ap.parse_args()
 
     cfg = yaml.safe_load(open(a.config, encoding="utf-8"))
     video = a.video or cfg["video"]
     clip_id = f"{cfg.get('location_code', 'LOC')}_{Path(video).stem}"
-    out = Path("annotations") / f"{clip_id}_crossings_{a.annotator}.csv"
+    kind, fields = ("crossings", CROSSING_FIELDS) if a.crossings else ("people", PEOPLE_FIELDS)
+    if a.crossings and not cfg.get("lines"):
+        ap.error("this config has no counting lines")
+    out = Path("annotations") / f"{clip_id}_{kind}_{a.annotator}.csv"
     rows = list(csv.DictReader(open(out, newline="", encoding="utf-8"))) if out.exists() else []
     if rows:
         print(f"resuming {len(rows)} existing labels from {out}")
 
     frames = Frames(video, a.scale)
     fps, scale = float(cfg.get("fps") or frames.fps), frames.scale  # same frame rate as the pipeline
-    lines = cfg["lines"]
+    lines = cfg["lines"] if a.crossings else []
     active, frame_no, playing = 0, 0, False
     point = lambda p: (int(p[0] * scale), int(p[1] * scale))
 
@@ -101,12 +112,17 @@ def main():
             col = (0, 0, 255) if k == active else (120, 120, 120)
             cv2.line(view, point(ln["p1"]), point(ln["p2"]), col, 2)
             cv2.putText(view, ln["id"], point(ln["p2"]), cv2.FONT_HERSHEY_SIMPLEX, 0.6, col, 2)
-        ln = lines[active]
+        ln = lines[active] if lines else None
         here = [r for r in rows if abs(int(r["frame"]) - frame_no) <= 2]  # show labels near this frame
         total = len(frames) if frames.finished else f"~{frames.reported}"
-        hud = [f"frame {frame_no}/{total}  t={frame_no/fps:.2f}s  {'PLAY' if playing else 'PAUSE'}  labels={len(rows)}",
-               f"line {ln['id']}:  [1] {ln['positive_label']}   [2] {ln['negative_label']}   [u]ndo [s]ave [q]uit"]
-        hud += [f"  logged @{r['frame']}: {r['line_id']} {r['direction']}" for r in here]
+        if ln:
+            hud = [f"frame {frame_no}/{total}  t={frame_no/fps:.2f}s  {'PLAY' if playing else 'PAUSE'}  labels={len(rows)}",
+                   f"line {ln['id']}:  [1] {ln['positive_label']}   [2] {ln['negative_label']}   [u]ndo [s]ave [q]uit"]
+            hud += [f"  logged @{r['frame']}: {r['line_id']} {r['direction']}" for r in here]
+        else:
+            hud = [f"frame {frame_no}/{total}  t={frame_no/fps:.2f}s  {'PLAY' if playing else 'PAUSE'}  people counted={len(rows)}",
+                   "[1] new person appears   [u]ndo [s]ave [q]uit"]
+            hud += [f"  logged @{r['frame']}" for r in here]
         for i, t in enumerate(hud):
             cv2.putText(view, t, (8, 20 + 20 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
             cv2.putText(view, t, (8, 20 + 20 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
@@ -125,18 +141,20 @@ def main():
             step = 10
         elif key == ord("["):
             step = -10
-        elif key == ord("l"):
+        elif key == ord("l") and lines:
             active = (active + 1) % len(lines)
-        elif key in (ord("1"), ord("2")):
+        elif key in (ord("1"), ord("2")) and ln:
             d = ln["positive_label"] if key == ord("1") else ln["negative_label"]
             rows.append(dict(clip_id=clip_id, line_id=ln["id"], direction=d, frame=frame_no,
                              t_sec=round(frame_no / fps, 3), annotator=a.annotator, notes=""))
+        elif key == ord("1"):
+            rows.append(dict(clip_id=clip_id, frame=frame_no, t_sec=round(frame_no / fps, 3), annotator=a.annotator, notes=""))
         elif key == ord("u") and rows:
             print("undo", rows.pop())
         elif key == ord("s"):
-            save(out, rows)
+            save(out, rows, fields)
         elif key == ord("q"):
-            save(out, rows)
+            save(out, rows, fields)
             break
         elif playing:
             step = 1  # no key pressed while playing: advance one frame

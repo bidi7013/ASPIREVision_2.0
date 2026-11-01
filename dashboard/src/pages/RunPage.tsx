@@ -3,11 +3,13 @@ import { NavLink, useParams } from 'react-router';
 import { api } from '../api';
 import { useAsync, useCountUp } from '../lib/useAsync';
 import { useToast } from '../lib/toasts';
-import { fmtDate, fmtDevice, fmtDuration, fmtName, fmtRate, fmtSigned, runHash } from '../lib/format';
-import { CrossingChart, GLASS_COLOURS, Gauge, SERIES_COLOURS, Sparkline, eventKey, seriesOf } from '../components/charts';
-import type { EventRow, RunDetail } from '../types';
+import { fmtDate, fmtDevice, fmtDuration, fmtName, fmtSigned, runHash } from '../lib/format';
+import { GLASS_COLOURS, Gauge, SERIES_COLOURS, Sparkline, StepChart, seriesOf } from '../components/charts';
+import type { EventRow, PersonRow, RunDetail } from '../types';
 
 type Tab = 'overview' | 'evaluation' | 'details';
+
+const REASONS: Record<string, string> = { counted: 'Counted', too_short: 'Too short', on_vehicle: 'Rider' };
 
 function Rail({ runId, tab }: { runId: string; tab: Tab }) {
   const items: { key: Tab; label: string; icon: React.ReactNode }[] = [
@@ -63,17 +65,16 @@ function Rail({ runId, tab }: { runId: string; tab: Tab }) {
 function RecordingCard({ d }: { d: RunDetail }) {
   const rec = d.recording;
   const m = d.manifest.video;
+  const length = fmtDuration(m.frames_processed / m.fps);
   const facts: [string, string][] = rec
     ? [
         ['Lighting', rec.lighting],
-        ['Weather', rec.weather],
         ['Crowd level', rec.crowd_level],
-        ['Occlusion', rec.occlusion_level],
-        ['Length', fmtDuration(m.frames_reported / m.fps)],
+        ['Length', length],
         ['Frame size', `${m.width} by ${m.height}`],
       ]
     : [
-        ['Length', fmtDuration(m.frames_reported / m.fps)],
+        ['Length', length],
         ['Frame size', `${m.width} by ${m.height}`],
       ];
   return (
@@ -82,7 +83,7 @@ function RecordingCard({ d }: { d: RunDetail }) {
         <h2 style={{ overflowWrap: 'anywhere' }}>{d.row.video}</h2>
         {rec && <span className={`tag ${rec.split === 'test' ? 'test' : ''}`}>{rec.split} set</span>}
       </div>
-      <div className="sub">{rec?.notes || rec?.location_code || 'Not in the recording log'}</div>
+      <div className="sub">{rec?.location_code ?? 'Not in the recording log'}</div>
       <dl className="kv">
         {facts.map(([k, v]) => (
           <div key={k}>
@@ -95,41 +96,62 @@ function RecordingCard({ d }: { d: RunDetail }) {
   );
 }
 
-function CrossingsCard({ d, events, time, onSeek }: { d: RunDetail; events: EventRow[]; time: number | null; onSeek?: (t: number) => void }) {
-  const series = seriesOf(d.manifest.config.lines);
+function PeopleCard({ d, people, time, onSeek }: { d: RunDetail; people: PersonRow[]; time: number | null; onSeek?: (t: number) => void }) {
+  const total = d.summary.people_count;
+  const shown = useCountUp(total ?? 0, 1200, 300);
+  const firsts = useMemo(() => people.filter((p) => p.counted === '1').map((p) => Number(p.first_t_sec)), [people]);
   const duration = d.manifest.video.frames_processed / d.manifest.video.fps;
-  const many = d.manifest.config.lines.length > 1;
+  if (total == null) {
+    return (
+      <section className="card enter" style={{ ['--d' as string]: '.15s' }}>
+        <h2>People in this video</h2>
+        <div className="notice">This run was made before the people count existed. Run the recording again to get it.</div>
+      </section>
+    );
+  }
   return (
     <section className="card enter" style={{ ['--d' as string]: '.15s' }}>
       <div className="row">
-        <h2>{many ? 'Crossings' : `Crossings on line ${d.manifest.config.lines[0].id}`}</h2>
+        <h2>People in this video</h2>
         {time != null && <span className="sub">{time.toFixed(1)} s</span>}
       </div>
+      <div className="big" style={{ marginTop: 8 }}>
+        {Math.round(shown)}
+      </div>
+      <div className="sub">
+        person appearances
+        {time != null && `, ${firsts.filter((t) => t <= time).length} so far in the video`}
+      </div>
+      <StepChart series={[{ key: 'people', colour: SERIES_COLOURS[0], times: firsts }]} duration={duration} time={time} onSeek={onSeek} label="People counted over time" />
+    </section>
+  );
+}
+
+function CrossingsCard({ d, events, time }: { d: RunDetail; events: EventRow[]; time: number | null }) {
+  const lines = d.manifest.config.lines ?? [];
+  if (!lines.length) return null;
+  const series = seriesOf(lines);
+  return (
+    <section className="card">
+      <h2>Line crossings</h2>
+      <div className="sub">Optional extra: crossings are not the people count</div>
       <div className="flow">
         {series.map((s, i) => {
-          // before the video starts (or without one), show the run's totals
-          const list = events.filter((e) => eventKey(e) === s.key);
+          const list = events.filter((e) => `${e.line_id}/${e.direction}` === s.key);
           const n = time == null ? list.length : list.filter((e) => Number(e.t_sec) <= time).length;
           return (
             <div key={s.key}>
-              <div className="n" style={{ color: SERIES_COLOURS[i % SERIES_COLOURS.length] }}>
+              <div className="n" style={{ color: SERIES_COLOURS[i % SERIES_COLOURS.length], fontSize: 22 }}>
                 {n}
               </div>
               <div className="l">
-                <i className="sw" style={{ background: SERIES_COLOURS[i % SERIES_COLOURS.length] }} />
-                {many ? `${s.line} ` : ''}
+                {lines.length > 1 ? `${s.line} ` : ''}
                 {fmtName(s.direction)}
               </div>
             </div>
           );
         })}
       </div>
-      <CrossingChart series={series} events={events} duration={duration} time={time} onSeek={onSeek} />
-      {time != null && (
-        <div className="sub" style={{ marginTop: 4 }}>
-          Run total: {d.summary.total_crossing_events} crossings
-        </div>
-      )}
     </section>
   );
 }
@@ -153,66 +175,90 @@ function ProgressCard({ d }: { d: RunDetail }) {
   );
 }
 
-function EventsPanel({ d, events, now, onSeek }: { d: RunDetail; events: EventRow[]; now: number; onSeek?: (t: number) => void }) {
-  const series = seriesOf(d.manifest.config.lines);
-  const many = d.manifest.config.lines.length > 1;
+function PeoplePanel({ people, time, onSeek }: { people: PersonRow[]; time: number | null; onSeek?: (t: number) => void }) {
+  const [show, setShow] = useState<'counted' | 'left' | 'all'>('counted');
   const wrap = useRef<HTMLDivElement>(null);
   const rows = useRef<(HTMLTableRowElement | null)[]>([]);
 
+  // number the counted people in the order they appeared
+  const numbered = useMemo(() => {
+    let n = 0;
+    return people.map((p) => ({ ...p, n: p.counted === '1' ? ++n : null }));
+  }, [people]);
+  const list = numbered.filter((p) => (show === 'all' ? true : show === 'counted' ? p.counted === '1' : p.counted !== '1'));
+
+  let now = -1;
+  if (time != null) {
+    list.forEach((p, i) => {
+      if (Number(p.first_t_sec) <= time) now = i;
+    });
+  }
   useEffect(() => {
     const row = rows.current[now];
     if (row && wrap.current) wrap.current.scrollTo({ top: Math.max(0, row.offsetTop - wrap.current.clientHeight / 2), behavior: 'smooth' });
   }, [now]);
 
+  const left = people.length - numbered.filter((p) => p.n != null).length;
   return (
     <section className="glass enter p-events" style={{ ['--d' as string]: '.55s' }}>
-      <div className="row">
-        <h3>Crossing events</h3>
-        {onSeek && <span className="sub">Click a row to jump to it</span>}
+      <div className="row" style={{ alignItems: 'center' }}>
+        <h3>{onSeek ? 'People: click a row to see them' : 'People'}</h3>
+        <div className="seg" style={{ flex: 'none' }}>
+          {(
+            [
+              ['counted', `Counted (${people.length - left})`],
+              ['left', `Left out (${left})`],
+              ['all', 'All'],
+            ] as const
+          ).map(([k, label]) => (
+            <button key={k} className={show === k ? 'on' : ''} style={{ padding: '3px 10px', fontSize: 12 }} onClick={() => setShow(k)}>
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
       <div className="tw" ref={wrap}>
         <table>
           <thead>
             <tr>
-              <th>Event</th>
-              <th>Time</th>
-              <th>Frame</th>
-              {many && <th>Line</th>}
-              <th>Direction</th>
+              <th>Person</th>
+              <th>First seen</th>
+              <th>Seen for</th>
               <th>Track</th>
+              <th>Result</th>
             </tr>
           </thead>
           <tbody>
-            {events.map((e, i) => {
-              const colour = GLASS_COLOURS[series.findIndex((s) => s.key === eventKey(e)) % GLASS_COLOURS.length];
-              return (
-                <tr
-                  key={e.event_id}
-                  ref={(el) => {
-                    rows.current[i] = el;
-                  }}
-                  className={`${onSeek ? 'click' : ''} ${i === now ? 'now' : ''}`}
-                  tabIndex={onSeek ? 0 : undefined}
-                  onClick={onSeek && (() => onSeek(Number(e.t_sec) - 1))}
-                  onKeyDown={onSeek && ((ev) => ev.key === 'Enter' && onSeek(Number(e.t_sec) - 1))}
-                >
-                  <td>{e.event_id}</td>
-                  <td>{Number(e.t_sec).toFixed(1)} s</td>
-                  <td>{e.frame}</td>
-                  {many && <td>{e.line_id}</td>}
-                  <td>
-                    <span className="d">
-                      <i className="sw" style={{ background: colour }} />
-                      {fmtName(e.direction)}
-                    </span>
-                  </td>
-                  <td>#{e.track_id}</td>
-                </tr>
-              );
-            })}
+            {list.map((p, i) => (
+              <tr
+                key={p.track_id}
+                ref={(el) => {
+                  rows.current[i] = el;
+                }}
+                className={`${onSeek ? 'click' : ''} ${i === now ? 'now' : ''}`}
+                tabIndex={onSeek ? 0 : undefined}
+                onClick={onSeek && (() => onSeek(Number(p.first_t_sec) - 0.5))}
+                onKeyDown={onSeek && ((ev) => ev.key === 'Enter' && onSeek(Number(p.first_t_sec) - 0.5))}
+              >
+                <td>{p.n ?? 'Not counted'}</td>
+                <td>{Number(p.first_t_sec).toFixed(1)} s</td>
+                <td>{Number(p.seconds).toFixed(1)} s</td>
+                <td>#{p.track_id}</td>
+                <td>
+                  <span className="d">
+                    <i className="sw" style={{ background: p.counted === '1' ? GLASS_COLOURS[0] : GLASS_COLOURS[1] }} />
+                    {REASONS[p.reason] ?? p.reason}
+                  </span>
+                </td>
+              </tr>
+            ))}
           </tbody>
         </table>
-        {!events.length && <div className="sub" style={{ padding: 8 }}>This run recorded no crossings.</div>}
+        {!list.length && (
+          <div className="sub" style={{ padding: 8 }}>
+            {show === 'left' ? 'Every track was counted.' : 'No people were counted in this run.'}
+          </div>
+        )}
       </div>
     </section>
   );
@@ -220,25 +266,24 @@ function EventsPanel({ d, events, now, onSeek }: { d: RunDetail; events: EventRo
 
 function ChecksPanel({ d, onEvaluate }: { d: RunDetail; onEvaluate: string }) {
   const passed = d.checks.filter((c) => c.ok).length;
-  const ev = d.evaluation?.overall;
+  const ev = d.people_evaluation;
   return (
     <section className="glass enter p-checks" style={{ ['--d' as string]: '.7s' }}>
       <h3>Consistency checks</h3>
-      <div className="sub">Dashboard, event log and export agree</div>
+      <div className="sub">Screen, exports and tracks agree</div>
       <Gauge part={passed} whole={d.checks.length} label={(v) => `${Math.round(v)} of ${d.checks.length}`} sub="passed" />
       {ev ? (
         <>
           <div className="line" style={{ marginTop: 6 }}>
-            <span>Precision</span>
-            <b>{fmtRate(ev.precision)}</b>
-          </div>
-          <div className="line">
-            <span>Recall</span>
-            <b>{fmtRate(ev.recall)}</b>
+            <span>Hand count</span>
+            <b>{ev.hand_count}</b>
           </div>
           <div className="line">
             <span>Count error</span>
-            <b>{fmtSigned(ev.count_error)}</b>
+            <b>
+              {fmtSigned(ev.count_error)}
+              {ev.abs_pct_error != null && ` (${ev.abs_pct_error}%)`}
+            </b>
           </div>
         </>
       ) : (
@@ -248,10 +293,10 @@ function ChecksPanel({ d, onEvaluate }: { d: RunDetail; onEvaluate: string }) {
             <b>Not evaluated</b>
           </div>
           <div className="sub" style={{ margin: '0 0 8px' }}>
-            Precision and recall appear once you upload labels.
+            The count's error is unknown until you upload a hand count.
           </div>
           <NavLink className="btn g w" to={onEvaluate}>
-            Upload labels
+            Upload hand count
           </NavLink>
         </>
       )}
@@ -261,11 +306,29 @@ function ChecksPanel({ d, onEvaluate }: { d: RunDetail; onEvaluate: string }) {
 
 function StatsPanel({ d, occupancy }: { d: RunDetail; occupancy: Record<string, number[]> | undefined }) {
   const t = d.manifest.timing;
+  const nc = d.summary.not_counted;
   return (
     <section className="glass enter p-stats" style={{ ['--d' as string]: '.85s' }}>
+      <h3>Left out of the count</h3>
+      {nc && (
+        <>
+          <div className="line" style={{ marginTop: 6 }}>
+            <span>Too short to trust</span>
+            <b>{nc.too_short}</b>
+          </div>
+          <div className="line">
+            <span>Riders</span>
+            <b>{nc.on_vehicle}</b>
+          </div>
+        </>
+      )}
+      <div className="line">
+        <span>All track IDs (not a person count)</span>
+        <b>{d.summary.unique_track_ids}</b>
+      </div>
       {Object.entries(d.summary.occupancy).map(([zone, z]) => (
-        <div key={zone}>
-          <h3>Zone {zone} occupancy</h3>
+        <div key={zone} style={{ marginTop: 8 }}>
+          <h3>Zone {zone}</h3>
           {occupancy?.[zone] && <Sparkline values={occupancy[zone]} peak={z.max} />}
           <div className="line">
             <span>Mean / peak in zone</span>
@@ -281,21 +344,18 @@ function StatsPanel({ d, occupancy }: { d: RunDetail; occupancy: Record<string, 
           {t.throughput_fps?.toFixed(1)} fps on {fmtDevice(d.manifest.detector_device)}
         </b>
       </div>
-      <div className="line">
-        <span>Track IDs (not a person count)</span>
-        <b>{d.summary.unique_track_ids}</b>
-      </div>
     </section>
   );
 }
 
 function EvaluationPanels({ d, onDone, onSeek }: { d: RunDetail; onDone: () => void; onSeek?: (t: number) => void }) {
   const [file, setFile] = useState<File | null>(null);
-  const [tol, setTol] = useState('1');
+  const [tol, setTol] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
-  const ev = d.evaluation;
-  const errors = d.matches.filter((m) => m.status !== 'TP');
+  const ev = d.people_evaluation;
+  const crossing = d.evaluation;
+  const differences = d.people_matches.filter((m) => m.status !== 'matched');
   const fps = d.manifest.video.fps;
 
   const submit = async () => {
@@ -303,7 +363,7 @@ function EvaluationPanels({ d, onDone, onSeek }: { d: RunDetail; onDone: () => v
     setBusy(true);
     setError(undefined);
     try {
-      await api.evaluate(d.row.run_id, file, Number(tol));
+      await api.evaluate(d.row.run_id, file, tol ? Number(tol) : undefined);
       onDone();
     } catch (e) {
       setError((e as Error).message);
@@ -316,83 +376,52 @@ function EvaluationPanels({ d, onDone, onSeek }: { d: RunDetail; onDone: () => v
     <>
       <section className="glass p-left">
         <div>
-          <h3>Compare with your labels</h3>
+          <h3>Compare with your hand count</h3>
           <div className="sub">
-            Upload the crossing labels you made with scripts/annotate.py. Labels must be made without looking at this
-            run's results.
+            Upload the file you made with scripts/annotate.py. Count people by hand without looking at this run's
+            results, so your count stays independent.
           </div>
         </div>
         <div className="grid2">
           <label className="f">
-            <span className="sub">Label file (CSV)</span>
+            <span className="sub">Hand count file (CSV)</span>
             <input type="file" accept=".csv,text/csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
           </label>
           <label className="f">
-            <span className="sub">Match within (seconds)</span>
-            <input type="number" min="0.1" max="10" step="0.1" value={tol} onChange={(e) => setTol(e.target.value)} />
+            <span className="sub">Match times within (seconds, optional)</span>
+            <input type="number" min="0.1" max="30" step="0.5" placeholder="3" value={tol} onChange={(e) => setTol(e.target.value)} />
           </label>
         </div>
-        <button className="btn o" disabled={!file || busy} onClick={submit}>
-          {busy ? 'Scoring' : ev ? 'Score again with these labels' : 'Score this run'}
+        <button className="btn o" disabled={!file || busy} onClick={() => void submit()}>
+          {busy ? 'Scoring' : ev ? 'Score again with this file' : 'Score this run'}
         </button>
         {error && <div className="notice error">{error}</div>}
         {ev && (
           <>
+            <div className="sub">Hand count file: {ev.labels}</div>
+            <h3>Where the counts may differ ({differences.length})</h3>
             <div className="sub">
-              Labels: {ev.annotations}, matched within {ev.tolerance_frames} frames
+              A guide for finding errors. It compares first-appearance times, not who each person is, so it can't prove
+              who was missed.
             </div>
-            <div className="tw" style={{ flex: 'none', overflow: 'visible' }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Direction</th>
-                    <th>Labels</th>
-                    <th>Counted</th>
-                    <th>Error</th>
-                    <th>TP</th>
-                    <th>FP</th>
-                    <th>FN</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {ev.per_direction.map((r) => (
-                    <tr key={`${r.line_id}/${r.direction}`}>
-                      <td>
-                        {r.line_id} {fmtName(r.direction)}
-                      </td>
-                      <td>{r.annotated}</td>
-                      <td>{r.predicted}</td>
-                      <td>{fmtSigned(r.count_error)}</td>
-                      <td>{r.tp}</td>
-                      <td>{r.fp}</td>
-                      <td>{r.fn}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            <h3>Errors to inspect ({errors.length})</h3>
-            <div className="sub">FP means an extra count; FN means a missed crossing.</div>
             <div className="tw" style={{ minHeight: 90 }}>
               <table>
                 <thead>
                   <tr>
                     <th>Type</th>
-                    <th>Direction</th>
-                    <th>Label frame</th>
-                    <th>Counted frame</th>
+                    <th>Your frame</th>
+                    <th>System frame</th>
                     <th>Track</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {errors.map((m, i) => {
-                    const frame = Number(m.pred_frame || m.gt_frame);
+                  {differences.map((m, i) => {
+                    const frame = Number(m.system_frame || m.label_frame);
                     return (
                       <tr key={i} className={onSeek ? 'click' : ''} onClick={onSeek && (() => onSeek(frame / fps - 1))}>
-                        <td>{m.status}</td>
-                        <td>{fmtName(m.direction)}</td>
-                        <td>{m.gt_frame || 'None'}</td>
-                        <td>{m.pred_frame || 'None'}</td>
+                        <td>{m.status === 'missed' ? 'System may have missed' : 'System may have added'}</td>
+                        <td>{m.label_frame || 'None'}</td>
+                        <td>{m.system_frame || 'None'}</td>
                         <td>{m.track_id ? `#${m.track_id}` : 'None'}</td>
                       </tr>
                     );
@@ -402,28 +431,45 @@ function EvaluationPanels({ d, onDone, onSeek }: { d: RunDetail; onDone: () => v
             </div>
           </>
         )}
+        {crossing && (
+          <div>
+            <h3>Line crossings (optional extra)</h3>
+            <div className="sub">
+              {crossing.annotations}: count error {fmtSigned(crossing.overall.count_error)}, precision {crossing.overall.precision ?? 'n/a'}, recall{' '}
+              {crossing.overall.recall ?? 'n/a'}
+            </div>
+          </div>
+        )}
       </section>
       <section className="glass p-checks">
-        <h3>Accuracy</h3>
+        <h3>People count accuracy</h3>
         {ev ? (
           <>
-            <Gauge part={ev.overall.tp} whole={Math.max(ev.overall.annotated, 1)} label={(v) => `${Math.round(v)} of ${ev.overall.annotated}`} sub="labelled crossings found" />
+            <Gauge
+              part={Math.min(ev.system_count, ev.hand_count)}
+              whole={Math.max(ev.system_count, ev.hand_count, 1)}
+              label={(v) => `${Math.round(v)}`}
+              sub={`of ${Math.max(ev.system_count, ev.hand_count)} agree`}
+            />
             <div className="line" style={{ marginTop: 6 }}>
-              <span>Precision</span>
-              <b>{fmtRate(ev.overall.precision)}</b>
+              <span>Hand count</span>
+              <b>{ev.hand_count}</b>
             </div>
             <div className="line">
-              <span>Recall</span>
-              <b>{fmtRate(ev.overall.recall)}</b>
+              <span>System count</span>
+              <b>{ev.system_count}</b>
             </div>
             <div className="line">
               <span>Count error</span>
-              <b>{fmtSigned(ev.overall.count_error)}</b>
+              <b>
+                {fmtSigned(ev.count_error)}
+                {ev.abs_pct_error != null && ` (${ev.abs_pct_error}%)`}
+              </b>
             </div>
           </>
         ) : (
           <div className="sub" style={{ marginTop: 6 }}>
-            Not evaluated yet. No accuracy figure exists until labels are uploaded.
+            Not evaluated yet. No accuracy figure exists until you upload a hand count.
           </div>
         )}
       </section>
@@ -451,6 +497,10 @@ function DetailsPanel({ d }: { d: RunDetail }) {
     ['Detection', `${m.timing.detector_ms_per_frame} ms per frame`],
     ['Tracking', `${m.timing.tracker_ms_per_frame} ms per frame`],
   ];
+  if (m.people_settings) {
+    facts.push(['Minimum time seen', `${m.people_settings.min_seconds} s`]);
+    facts.push(['Riders', m.people_settings.exclude_riders ? 'Left out' : 'Counted']);
+  }
   return (
     <section className="glass p-left" style={{ width: 'min(calc(100% - 28px), 720px)' }}>
       <div>
@@ -511,6 +561,7 @@ function RunView({ runId }: { runId: string }) {
   const tab: Tab = rawTab === 'evaluation' || rawTab === 'details' ? rawTab : 'overview';
   const detail = useAsync(() => api.run(runId), `run-${runId}`);
   const events = useAsync(() => api.events(runId), `events-${runId}`);
+  const people = useAsync(() => api.people(runId), `people-${runId}`);
   const occupancy = useAsync(() => api.occupancy(runId), `occ-${runId}`);
   const toast = useToast();
 
@@ -519,11 +570,10 @@ function RunView({ runId }: { runId: string }) {
   const [paused, setPaused] = useState(false);
   const [videoFailed, setVideoFailed] = useState(false);
   const [hidePanels, setHidePanels] = useState(false);
-  const alerted = useRef('');
-  const alertTimer = useRef<number | undefined>(undefined);
+  const alerted = useRef(false);
 
   const d = detail.data;
-  const rows = useMemo(() => events.data ?? [], [events.data]);
+  const rows = useMemo(() => people.data ?? [], [people.data]);
   const hasVideo = !!d?.row.has_video && !videoFailed;
 
   useEffect(() => {
@@ -552,35 +602,15 @@ function RunView({ runId }: { runId: string }) {
   }, []);
   const onSeek = hasVideo ? seek : undefined;
 
-  // a pending alert belongs to this section of this run; don't let it fire after leaving
-  useEffect(() => () => window.clearTimeout(alertTimer.current), [tab]);
-
-  // alerts worth a look, shown once per run
+  // a failed check is the one thing worth interrupting for
   useEffect(() => {
-    if (!d || !events.data || tab !== 'overview' || alerted.current === runId) return;
-    alerted.current = runId;
+    if (!d || alerted.current) return;
+    alerted.current = true;
     const failed = d.checks.filter((c) => !c.ok);
     if (failed.length) {
       toast({ title: `${failed.length} consistency check failed`, message: failed[0].check, tone: 'error', ms: 15000 });
     }
-    const byTrack = new Map<string, EventRow[]>();
-    for (const e of events.data) {
-      const key = `${e.line_id}/${e.track_id}`;
-      byTrack.set(key, [...(byTrack.get(key) ?? []), e]);
-    }
-    const back = [...byTrack.values()].filter((list) => new Set(list.map((e) => e.direction)).size > 1);
-    if (back.length) {
-      const first = back[0][0];
-      alertTimer.current = window.setTimeout(() => {
-        toast({
-          title: `${back.length} ${back.length === 1 ? 'track' : 'tracks'} crossed back`,
-          message: `Worth checking: a turn-back or a tracking error? ${hasVideo ? 'Click to see' : 'First:'} track ${first.track_id} at frame ${first.frame}.`,
-          ms: 10000,
-          onClick: hasVideo ? () => seek(Number(first.t_sec) - 1) : undefined,
-        });
-      }, 1600);
-    }
-  }, [d, events.data, runId, tab, toast, seek, hasVideo]);
+  }, [d, toast]);
 
   if (detail.error) {
     return (
@@ -609,19 +639,17 @@ function RunView({ runId }: { runId: string }) {
     );
   }
 
-  let now = -1;
-  if (time != null) rows.forEach((e, i) => {
-    if (Number(e.t_sec) <= time) now = i;
-  });
   const oldVideo = d.files.includes('annotated.mp4');
+  const reload = () => detail.reload();
 
   return (
     <div className="main">
       <Rail runId={runId} tab={tab} />
       <aside className="side">
+        <PeopleCard d={d} people={rows} time={hasVideo ? time : null} onSeek={onSeek} />
         <RecordingCard d={d} />
-        <CrossingsCard d={d} events={rows} time={hasVideo ? time : null} onSeek={onSeek} />
         <ProgressCard d={d} />
+        <CrossingsCard d={d} events={events.data ?? []} time={hasVideo ? time : null} />
       </aside>
       <main className={`hero enter ${hidePanels ? 'hide-panels' : ''}`} style={{ ['--d' as string]: '.1s' }}>
         {hasVideo ? (
@@ -683,17 +711,17 @@ function RunView({ runId }: { runId: string }) {
         </div>
         {!hasVideo && tab === 'overview' && (
           <div className="hint" style={{ left: 'auto', right: 266, bottom: 'auto', top: 64, maxWidth: 280 }}>
-            {oldVideo ? 'This run saved annotated.mp4, which browsers can\'t play. Download it under Details.' : 'This run was made without a video.'}
+            {oldVideo ? "This run saved annotated.mp4, which browsers can't play. Download it under Details." : 'This run was made without a video.'}
           </div>
         )}
         {tab === 'overview' && (
           <>
-            <EventsPanel d={d} events={rows} now={now} onSeek={onSeek} />
+            {d.summary.people_count != null && <PeoplePanel people={rows} time={hasVideo ? time : null} onSeek={onSeek} />}
             <ChecksPanel d={d} onEvaluate={`/runs/${runId}/evaluation`} />
             <StatsPanel d={d} occupancy={occupancy.data} />
           </>
         )}
-        {tab === 'evaluation' && <EvaluationPanels d={d} onDone={detail.reload} onSeek={onSeek} />}
+        {tab === 'evaluation' && <EvaluationPanels d={d} onDone={reload} onSeek={onSeek} />}
         {tab === 'details' && <DetailsPanel d={d} />}
       </main>
     </div>
