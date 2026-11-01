@@ -40,9 +40,9 @@ def _fig_to_b64(fig, fmt="png") -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def _background(video, frame_no):
+def _background(video):
+    # the first frame: jumping to a later one can return a damaged picture in HEVC CCTV clips
     cap = cv2.VideoCapture(video)
-    cap.set(cv2.CAP_PROP_POS_FRAMES, frame_no)
     ok, frame = cap.read()
     cap.release()
     return cv2.cvtColor(frame, cv2.COLOR_BGR2RGB) if ok else None
@@ -51,7 +51,7 @@ def _background(video, frame_no):
 def _trajectory_plot(manifest, tracks, events):
     cfg = manifest["config"]
     W, H = manifest["video"]["width"], manifest["video"]["height"]
-    bg = _background(cfg["video"], manifest["video"]["frames_processed"] // 2)  # middle frame as backdrop
+    bg = _background(cfg["video"])
     fig, ax = plt.subplots(figsize=(8, 8 * H / W))
     if bg is not None:
         ax.imshow(bg, alpha=0.55)

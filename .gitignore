@@ -8,3 +8,13 @@ data/raw/*
 models/*
 !models/.gitkeep
 *.mp4
+*.webm
+dashboard/node_modules/
+dashboard/dist/
+
+# Private to this laptop: they name USM cameras, locations and who approved the footage.
+# The repository is public. Back these up somewhere private, because git won't.
+data/recording_log.csv
+configs/usm_*.yaml
+annotations/USM-*
+CLAUDE.local.md

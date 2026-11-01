@@ -29,6 +29,8 @@ python scripts/run.py --config ... --model models/yolov8n.onnx   # ONNX/CPU back
 python scripts/run.py --config ... --device cpu          # force device (.pt only; unset = CUDA if available)
 python scripts/annotate.py --config ... --annotator XX    # keyboard crossing labeller (raw video only)
 python scripts/evaluate.py runs/<run_id> annotations/<file>.csv
+python scripts/serve.py                                   # web dashboard on http://127.0.0.1:8000 (build it first, below)
+npm --prefix dashboard install; npm --prefix dashboard run build   # after any change in dashboard/
 pytest -q
 ```
 The dev machine is Windows with Anaconda installed, using the conda env `aspire-vision2`.
@@ -42,10 +44,12 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
 - `trackers.py`: `build_tracker(cfg, fps)` returns an object whose `.update(xyxy, conf, cls)` gives `(xyxy, conf, track_id)`. Week 1 has ByteTrack (from `supervision==0.26.1`).
   **Add the second configuration here as a new class with the same interface** (planned: DeepSORT or BoT-SORT). Detection and tracking are deliberately separate, so both trackers can be fed identical detections.
 - `counting.py`: `LineCounter`, the crossing logic, written by hand so it is explainable and tested. It uses a hysteresis band, segment extent, minimum track hits, a per-track cooldown, and start-side-no-event. `Zone` handles occupancy.
-- `pipeline.py`: `run()` writes `manifest.json`, `tracks.csv`, `events.csv`, `occupancy.csv`, `summary.json` and optionally `annotated.mp4`. `summarise()` derives totals from the CSVs.
+- `pipeline.py`: `run()` writes `manifest.json`, `tracks.csv`, `events.csv`, `occupancy.csv`, `summary.json` and optionally `annotated.webm` (VP8, so browsers can play it; older runs have `annotated.mp4`). `summarise()` derives totals from the CSVs.
 - `evaluate.py`: per-direction count error plus one-to-one event matching within ±1 s (TP/FP/FN). Writes `evaluation.json` and `eval_matches.csv`.
 - `dashboard.py`: a self-contained `dashboard.html` per run. It recomputes every number from `events.csv` and shows PASS/FAIL consistency checks.
-- `configs/*.yaml`: one per camera/location, holding the lines, zones, detector and tracker parameters.
+- `server.py` + `jobs.py`: the local web API (FastAPI), bound to 127.0.0.1 with Host/Origin/client-header checks. It calls the same `run()`, `build_report()` and `evaluate()` as the scripts. Never give it a separate way of counting.
+- `dashboard/`: the web site (React + TypeScript + plain CSS, USM purple and orange, annotated video as the large image with glass panels). `scripts/serve.py` serves `dashboard/dist`.
+- `configs/*.yaml`: one per camera/location, holding the lines, zones, detector and tracker parameters. The site edits these in place, keeping comments outside `lines` and `zones`, and leaves a file untouched if nothing changed.
 
 ## Invariants — do not break these
 - **`events.csv` is the single source of truth for counts.** Summary, dashboard and reports must derive from it. Never add a separate counter.
@@ -53,10 +57,16 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
 - **Image-space only.** No speed, distance or density in physical units unless a ground-plane homography is added and documented.
 - **Track IDs are temporary**, within one recording. No cross-camera identity matching, and no storing of personal attributes.
 - **Ground truth is independent.** Never generate, infer or "fill in" annotation labels from model output, and never fabricate labels or results. If labels don't exist, say so.
+- **The GitHub repo is public, so campus details stay out of it.** `data/recording_log.csv`, `configs/usm_*.yaml`, `annotations/USM-*` and `CLAUDE.local.md` are git-ignored. Never commit camera names, locations or approval details, and keep them out of tracked files like this one. `data/recording_log.example.csv` is the demo-only copy in git.
 - **Dev/test split is by whole recording** (`data/recording_log.csv`). Tune thresholds only on `dev`.
 - **Box/identity metrics only where suitable labels exist.** MOTA, IDF1 and HOTA (via TrackEval) are reported only on clips with box-level MOTChallenge-format labels.
 - **Every run is reproducible.** The run ID includes the config hash, and the manifest records config, video hash, model hash and versions. Keep it that way.
+- **Never jump to a frame number in these videos.** `cv2.CAP_PROP_POS_FRAMES` returns wrong or damaged frames on the HEVC CCTV clips, and their frame counts can be wrong too. Read in order, as `pipeline.py` and `annotate.py` (`Frames`) do. Otherwise labels and predictions stop lining up.
+- **Don't trust a file's fps header without checking.** Compare with the clock burned into the video. Set `fps:` in the config when the header is wrong (one campus clip's header says 50; it is really 25).
 - **Write a test for any change to counting semantics** in `tests/test_counting.py`, as a scripted trajectory with a known expected count.
+
+- **The browser must not become a second system.** A browser run and `scripts/run.py` with the same config must give the same `events.csv` (checked 1 Nov 2026 on `vtest.avi`: events, tracks and occupancy all identical).
+- **The site enforces these rules too:** a recording stays in one split, the permission reference is required, settings on `test` recordings are locked (server-side as well), and existing label files are never overwritten.
 
 ## Scope to protect (from the supervisor)
 **In scope:**
@@ -71,7 +81,9 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
 ## Status (updated 22 Oct 2026)
 - **Week 1 slice works end to end** on the OpenCV demo clip `vtest.avi`. That clip is for smoke tests only: not campus data, no annotations.
   - YOLOv8n ONNX on CPU + ByteTrack: 27 events, ~12 fps on a 2-core CPU.
-  - All dashboard consistency checks pass; 18/18 tests pass.
+  - All 6 dashboard consistency checks pass; 45/45 tests pass (18 pipeline, 27 web API).
+- **Web dashboard built (1 Nov 2026), at Dr. Fadratul's suggestion,** on branch `feat/web-dashboard`: videos, line and zone editor, run with progress and cancel, annotated video, event list, evaluation upload, details. Not hosted online, and labelling stays in `scripts/annotate.py`. Not yet tried with real campus footage or real labels.
+  - **Saving the video is slow:** the same GPU run gave 14 fps with `annotated.webm` and 37 fps with `--no-video`. Measure speed with `--no-video`.
 - **The Ultralytics `.pt` backend is verified** on the dev machine (RTX 3050 Laptop 4 GB; torch 2.14.1+cu130, ultralytics 8.4.183). Full `vtest.avi`, 795 frames, `--no-video`:
 
   | backend / device | throughput fps | detector ms/frame | tracker ms/frame | events |
@@ -81,14 +93,15 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
   | ONNX CPU | 19.2 | 48.8 | 1.5 | 27 |
 
   - `.pt` CPU and GPU produce identical `events.csv` (frame, direction, track ID). ONNX gives the same 13/14 totals, but the event frames and track IDs differ (its preprocessing and numerics differ), so compare trackers with **one fixed detector backend**.
-  - Throughput includes the one-off CUDA/model warm-up and is a single run, not yet averaged.
+  - Throughput includes the one-off CUDA/model warm-up (about 5 s on the first GPU frame; about 12.8 ms/frame after it) and is a single run, not yet averaged. Short runs (`--max-frames 200`) are badly skewed by it.
   - The manifest's `detector_device` records the device that actually ran inference. With `device` unset, Ultralytics silently uses CUDA.
   - Run `DEMO-VTEST_20261021T234226Z_735e77d6` predates that fix: its manifest wrongly says `cpu`, although it ran on the GPU.
   - The GPU needs the CUDA wheel after creating the env: `pip install --force-reinstall --no-deps torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130`.
-- **Observed (to inspect in week 2):** several tracks cross in both directions (#10, #14, #32, #34, #38). They may be genuine turn-backs, or jitter/ID-switch artefacts.
+- **Week 1 report:** `docs/week1_submission.md` (due 26 Oct).
+- **Campus footage is in the system** on this machine. Its details are in `CLAUDE.local.md`, which is not in git.
+- **Observed (to inspect in week 2):** 7 tracks cross R→L and then L→R 3–13 s later (`.pt` run `…234512Z_735e77d6`: #14, #30, #33, #37, #43, #62, #68). That is 14 of the 27 events. They may be genuine turn-backs, or jitter/ID-switch artefacts.
 - **Lesson:** keep counting lines clear of fixed occluders (the first line sat on a lamp post).
 - **Open items:**
-  - USM video approval
   - choice of licensed public fallback (e.g. a MOTChallenge sequence; check the licence)
   - an independent second annotator
   - second tracker configuration (week 3)

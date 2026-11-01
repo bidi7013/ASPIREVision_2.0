@@ -17,7 +17,7 @@ detector:
 tracker:
   name: bytetrack
   track_activation_threshold: 0.25
-  lost_track_buffer: 30          # frames a lost track is kept alive (30 @10fps = 3 s)
+  lost_track_buffer: 30          # supervision scales this by fps/30, so 30 keeps a lost track about 1 s
   minimum_matching_threshold: 0.8
   minimum_consecutive_frames: 1
 

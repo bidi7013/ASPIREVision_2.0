@@ -14,6 +14,9 @@ from __future__ import annotations
 import numpy as np
 
 
+TRACKER_NAMES = ("bytetrack",)  # what build_tracker accepts; the dashboard offers these
+
+
 class Tracker:
     name = "base"
 
