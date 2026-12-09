@@ -461,6 +461,17 @@ def test_bad_trim_ranges_are_refused_and_leave_nothing(client, start, end):
     assert sorted(p.name for p in (client.root / "data/raw").iterdir()) == before
 
 
+def test_trim_will_not_follow_a_list_of_other_files(tmp_path):
+    # an ffmpeg concat list renamed .mp4 would otherwise make the trim copy another file's frames
+    from aspire.server import trim_video
+    write_numbered_video(tmp_path / "secret.avi")
+    (tmp_path / "upload.mp4").write_text("ffconcat version 1.0\nfile 'secret.avi'\n")
+    with pytest.raises(ValueError) as err:
+        trim_video(tmp_path / "upload.mp4", tmp_path / "out.mp4", 0.0, 1.0)
+    assert not (tmp_path / "out.mp4").exists()
+    assert "ffmpeg" not in str(err.value) and "secret" not in str(err.value)
+
+
 def test_site_page_is_rechecked_after_a_rebuild(tmp_path, monkeypatch):
     import aspire.server as server
     (tmp_path / "assets").mkdir()
