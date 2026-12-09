@@ -109,7 +109,7 @@ class ByOrder:
 
     name = "scripted"
 
-    def update(self, xyxy, conf, cls):
+    def update(self, xyxy, conf, cls, frame=None):
         return xyxy, conf, np.arange(1, len(xyxy) + 1)
 
 
@@ -214,6 +214,18 @@ def test_labels_past_the_processed_frames_are_ignored(scene):
     assert evaluate_people(folder, labels)["hand_count"] == 1
 
 
+def test_until_sec_scores_only_the_start_of_the_clip(scene):
+    tmp_path, _ = scene
+    folder = run_with(tmp_path)
+    labels = tmp_path / "labels.csv"
+    hand_count(labels, [0, 9999])
+    whole = evaluate_people(folder, labels)
+    early = evaluate_people(folder, labels, until_sec=1 / FPS)  # just frame 0
+    assert whole["scored_until_sec"] is None and early["scored_until_sec"] == round(1 / FPS, 2)
+    assert (early["hand_count"], early["frames_evaluated"]) == (1, 1)
+    assert early["system_count"] == whole["system_count"]  # the walker is first seen at frame 0
+
+
 def test_older_run_without_people_csv_gets_a_clear_message(scene):
     tmp_path, _ = scene
     folder = run_with(tmp_path)
@@ -249,6 +261,17 @@ def test_hand_count_mode_records_each_key_press_at_its_frame(scene, monkeypatch)
     rows_out = list(csv.DictReader(open(tmp_path / "annotations/LOC_clip_people_AZ.csv", newline="")))
     assert [int(r["frame"]) for r in rows_out] == [0, 3, 13]
     assert label_kind(tmp_path / "annotations/LOC_clip_people_AZ.csv") == "people"
+
+
+def test_key_2_marks_a_returning_person_and_scoring_counts_both_ways(scene, monkeypatch):
+    tmp_path, _ = scene
+    (tmp_path / "cfg.yaml").write_text(yaml.safe_dump(base_config()), encoding="utf-8")
+    press(monkeypatch, load_annotate(), "1..1]2q", [])  # two people, then one of them comes back at frame 12
+    path = tmp_path / "annotations/LOC_clip_people_AZ.csv"
+    rows_out = list(csv.DictReader(open(path, newline="")))
+    assert [(int(r["frame"]), r["notes"]) for r in rows_out] == [(0, ""), (2, ""), (12, "returned")]
+    rep = evaluate_people(run_with(tmp_path), path)
+    assert (rep["hand_count"], rep["hand_individuals"], rep["hand_returns"]) == (3, 2, 1)  # scored on appearances
 
 
 def test_crossing_mode_still_works_for_a_config_with_a_line(scene, monkeypatch):

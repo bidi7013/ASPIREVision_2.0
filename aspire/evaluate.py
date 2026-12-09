@@ -142,22 +142,29 @@ def label_kind(path) -> str:
         return "crossings" if "line_id" in (csv.DictReader(f).fieldnames or []) else "people"
 
 
-def evaluate_people(run_dir, labels_path, tol_sec: float = PEOPLE_TOLERANCE_SEC) -> dict:
+def evaluate_people(run_dir, labels_path, tol_sec: float = PEOPLE_TOLERANCE_SEC, until_sec: float | None = None) -> dict:
+    """Hand count against people.csv. until_sec scores only people first seen before that time,
+    for a hand count that covers just the start of a clip; the report says so."""
     run_dir = Path(run_dir)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     if not (run_dir / "people.csv").is_file():
         raise ValueError("This run has no people count because it was made before that feature. Run it again first.")
     fps = manifest["video"]["fps"]
     n = manifest["video"]["frames_processed"]
+    if until_sec is not None:
+        if until_sec <= 0:
+            raise ValueError("until_sec must be positive")
+        n = min(n, round(until_sec * fps))
     tol = max(1, round(tol_sec * fps))
     with open(labels_path, newline="", encoding="utf-8-sig") as f:
         rows = [r for r in csv.DictReader(f) if any((v or "").strip() for v in r.values())]
     if rows and not ({"frame"} <= set(rows[0]) or {"t_sec"} <= set(rows[0])):
         raise ValueError(f"A hand count needs a frame or t_sec column; got {sorted(rows[0])}")
-    hand = sorted(f for f in (int(r["frame"]) if r.get("frame") not in (None, "") else round(float(r["t_sec"]) * fps)
-                              for r in rows) if f < n)
+    frame_of = lambda r: int(r["frame"]) if r.get("frame") not in (None, "") else round(float(r["t_sec"]) * fps)
+    hand = sorted(f for f in map(frame_of, rows) if f < n)
+    returns = sum(1 for r in rows if frame_of(r) < n and (r.get("notes") or "").strip().lower() == "returned")
     with open(run_dir / "people.csv", newline="", encoding="utf-8") as f:
-        counted = [r for r in csv.DictReader(f) if int(r["counted"])]
+        counted = [r for r in csv.DictReader(f) if int(r["counted"]) and int(r["first_frame"]) < n]
     system = [int(r["first_frame"]) for r in counted]
     pairs, missed, extra = match_events(hand, system, tol)
     report = {
@@ -165,7 +172,10 @@ def evaluate_people(run_dir, labels_path, tol_sec: float = PEOPLE_TOLERANCE_SEC)
         "labels": str(labels_path).replace("\\", "/"),
         "tolerance_frames": tol,
         "frames_evaluated": n,
-        "hand_count": len(hand),
+        "scored_until_sec": round(n / fps, 2) if until_sec is not None else None,  # None = whole clip
+        "hand_count": len(hand),  # appearances, the same measure the system counts
+        "hand_individuals": len(hand) - returns,  # different people: returns (notes "returned") left out
+        "hand_returns": returns,
         "system_count": len(system),
         "count_error": len(system) - len(hand),
         "abs_pct_error": round(100 * abs(len(system) - len(hand)) / len(hand), 1) if hand else None,

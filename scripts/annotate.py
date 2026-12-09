@@ -5,8 +5,9 @@ biased by predictions.
 
 Hand count of people (the default):
     python scripts/annotate.py --config configs/demo_vtest.yaml --annotator ADAM
-Press 1 once for each new person, at the frame they first clearly appear. Follow the
-counting rules in docs/week1_definitions.md §3.
+Press 1 once for each new person, at the frame they first clearly appear. Press 2 when
+someone already counted comes back after leaving the view: that is a new appearance of the
+same person, marked "returned". Follow the counting rules in docs/week1_definitions.md §3.
 Output: annotations/<location_code>_<video stem>_people_<annotator>.csv
 
 Line crossings (optional, for a config with lines):
@@ -15,6 +16,7 @@ Press 1 or 2 at the frame the person's FEET pass the line.
 Output: annotations/<location_code>_<video stem>_crossings_<annotator>.csv
 
 Keys
+  1          new person (people mode)      2      a counted person came back (people mode)
   space      play / pause                  ,  .   step back / forward 1 frame
   [  ]       back / forward 10 frames      l      cycle active line (crossings only)
   u          undo last label               s      save          q   save and quit
@@ -30,6 +32,7 @@ import yaml
 
 CROSSING_FIELDS = ["clip_id", "line_id", "direction", "frame", "t_sec", "annotator", "notes"]
 PEOPLE_FIELDS = ["clip_id", "frame", "t_sec", "annotator", "notes"]
+RETURNED = "returned"  # notes value for someone counted before who came back into view
 FIT_WIDTH = 1280  # large CCTV frames are shrunk to fit the screen unless --scale is given
 
 
@@ -120,9 +123,11 @@ def main():
                    f"line {ln['id']}:  [1] {ln['positive_label']}   [2] {ln['negative_label']}   [u]ndo [s]ave [q]uit"]
             hud += [f"  logged @{r['frame']}: {r['line_id']} {r['direction']}" for r in here]
         else:
-            hud = [f"frame {frame_no}/{total}  t={frame_no/fps:.2f}s  {'PLAY' if playing else 'PAUSE'}  people counted={len(rows)}",
-                   "[1] new person appears   [u]ndo [s]ave [q]uit"]
-            hud += [f"  logged @{r['frame']}" for r in here]
+            back = sum(r.get("notes") == RETURNED for r in rows)
+            hud = [f"frame {frame_no}/{total}  t={frame_no/fps:.2f}s  {'PLAY' if playing else 'PAUSE'}  "
+                   f"people={len(rows) - back}  returns={back}  appearances={len(rows)}",
+                   "[space] play/pause  [.] [,] 1 frame  [ ] 10 frames  [1] new person  [2] person came back  [u]ndo [s]ave [q]uit"]
+            hud += [f"  logged @{r['frame']}{' (returned)' if r.get('notes') == RETURNED else ''}" for r in here]
         for i, t in enumerate(hud):
             cv2.putText(view, t, (8, 20 + 20 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 0), 3)
             cv2.putText(view, t, (8, 20 + 20 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
@@ -147,8 +152,9 @@ def main():
             d = ln["positive_label"] if key == ord("1") else ln["negative_label"]
             rows.append(dict(clip_id=clip_id, line_id=ln["id"], direction=d, frame=frame_no,
                              t_sec=round(frame_no / fps, 3), annotator=a.annotator, notes=""))
-        elif key == ord("1"):
-            rows.append(dict(clip_id=clip_id, frame=frame_no, t_sec=round(frame_no / fps, 3), annotator=a.annotator, notes=""))
+        elif key in (ord("1"), ord("2")):
+            rows.append(dict(clip_id=clip_id, frame=frame_no, t_sec=round(frame_no / fps, 3), annotator=a.annotator,
+                             notes=RETURNED if key == ord("2") else ""))
         elif key == ord("u") and rows:
             print("undo", rows.pop())
         elif key == ord("s"):

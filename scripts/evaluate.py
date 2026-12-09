@@ -17,10 +17,12 @@ p = argparse.ArgumentParser()
 p.add_argument("run_dir")
 p.add_argument("annotations")
 p.add_argument("--tol-sec", type=float, help=f"matching tolerance in seconds (default {PEOPLE_TOLERANCE_SEC:g} for hand counts, 1 for crossings)")
+p.add_argument("--until-sec", type=float, help="hand counts only: score just the people first seen before this time, "
+               "when the hand count covers only the start of the clip")
 a = p.parse_args()
 
 if label_kind(a.annotations) == "people":
-    rep = evaluate_people(a.run_dir, a.annotations, a.tol_sec or PEOPLE_TOLERANCE_SEC)
+    rep = evaluate_people(a.run_dir, a.annotations, a.tol_sec or PEOPLE_TOLERANCE_SEC, a.until_sec)
     print(json.dumps({k: v for k, v in rep.items() if not k.startswith("_")}, indent=2))
 else:
     rep = evaluate(a.run_dir, a.annotations, a.tol_sec or 1.0)

@@ -37,7 +37,7 @@ These are starting values. Tune them on `dev` recordings only.
 Made with `scripts/annotate.py`, which shows only the raw video, before looking at the run's results.
 - Press `1` once for each new person, at the frame they first clearly appear, following the table above.
 - People already in view at the start are logged at frame 0.
-- If someone goes behind something and is clearly the same person continuing, don't press again. If they leave the scene and later return, press again.
+- If someone goes behind something and is clearly the same person continuing, don't press again. If they leave the scene and later return, press `2` ("came back"). It is saved with notes `returned`, so the score uses all presses (appearances, like the system) and also reports `hand_individuals`, the number of different people.
 - A second annotator should count at least 20% of clips, to report how much two people's hand counts differ.
 
 ### How it is scored

@@ -217,8 +217,10 @@ def build_report(run_dir, annotations=None) -> Path:
     eval_html = "<p class='sub'>Not evaluated yet. Run <code>scripts/evaluate.py</code> with a hand count.</p>"
     if people_eval:
         pct = people_eval["abs_pct_error"]
+        until = people_eval.get("scored_until_sec")
+        window = f" (scored on the first {until} s only, the part the hand count covers)" if until else ""
         eval_html = (
-            f"<p class='sub'>Hand count: {html.escape(people_eval['labels'])}</p>"
+            f"<p class='sub'>Hand count: {html.escape(people_eval['labels'])}{window}</p>"
             f"<p>Hand count {people_eval['hand_count']}, system {people_eval['system_count']}, error {people_eval['count_error']:+d}"
             f"{f' ({pct}%)' if pct is not None else ''}. Compared by time only: {people_eval['extra']} extra, {people_eval['missed']} missed.</p>"
         )
