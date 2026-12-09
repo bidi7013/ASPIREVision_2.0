@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sys
 import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -35,6 +36,9 @@ from .trackers import TRACKER_NAMES
 ROOT = Path(__file__).resolve().parents[1]
 DASHBOARD_DIST = ROOT / "dashboard" / "dist"
 VIDEO_EXTENSIONS = {".mp4", ".avi", ".mov", ".mkv", ".webm"}
+# ffmpeg demuxers trimming may open: mp4/mov, avi, mkv/webm, and the MPEG program stream
+# that the campus NVR writes inside its .mp4 files (plus transport stream, from other NVRs)
+TRIM_INPUT_FORMATS = "mov,avi,matroska,mpeg,mpegts"
 MAX_UPLOAD_BYTES = 2 * 1024**3
 MAX_LABEL_BYTES = 5 * 1024**2
 LOG_FIELDS = ["location_code", "video_file", "split", "date", "start_time", "duration_s", "camera", "resolution", "fps",
@@ -149,13 +153,17 @@ def trim_video(src: Path, dst: Path, start: float, end: float) -> None:
 
     import imageio_ffmpeg
 
-    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+    # The upload is untrusted: read local files only, and only real video containers, so a
+    # playlist or concat list renamed .mp4 cannot make ffmpeg fetch URLs or read other files.
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+           "-protocol_whitelist", "file", "-format_whitelist", TRIM_INPUT_FORMATS, "-i", str(src),
            "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-map", "0:v:0", "-c:v", "libx264", "-preset", "veryfast",
            "-crf", "18", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(dst)]
     done = subprocess.run(cmd, capture_output=True, text=True)
     if done.returncode != 0 or not dst.is_file() or dst.stat().st_size == 0:
         dst.unlink(missing_ok=True)
-        raise ValueError(f"Could not trim the video: {done.stderr.strip()[-300:] or 'ffmpeg failed'}")
+        print(f"ffmpeg trim failed ({done.returncode}): {done.stderr.strip()[-500:]}", file=sys.stderr)
+        raise ValueError("Could not trim the video: the file is not a readable mp4, avi, mov, mkv or webm video")
 
 
 class _SiteFiles(StaticFiles):
