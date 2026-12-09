@@ -45,6 +45,8 @@ To measure accuracy, count the people by hand first (the tool shows only the raw
 ```bash
 python scripts/annotate.py --config configs/demo_vtest.yaml --annotator XX   # press 1 for each new person
 python scripts/evaluate.py runs/<run_id> annotations/DEMO-VTEST_vtest_people_XX.csv
+python scripts/compare_annotators.py <labels_A>.csv <labels_B>.csv
+python scripts/summarise_results.py
 ```
 
 Useful options:
@@ -90,7 +92,7 @@ aspire/        people.py (the people count)  counting.py (optional crossings, oc
                server.py (web API)  jobs.py (one run at a time)
 dashboard/     the web dashboard (React + TypeScript; dist/ and node_modules/ are git-ignored)
 configs/       one YAML per camera/location: lines, zones, detector, tracker
-scripts/       run.py  evaluate.py  annotate.py  get_demo_assets.py  serve.py
+scripts/       run.py  evaluate.py  compare_annotators.py  summarise_results.py  annotate.py  get_demo_assets.py  serve.py
 annotations/   hand counts and crossing labels (CSV)        data/  raw videos + recording_log.csv
 docs/          week-by-week definitions and reports
 runs/          one folder per run (git-ignored)

@@ -31,6 +31,10 @@ python scripts/run.py --config ... --model models/yolov8n.onnx   # ONNX/CPU back
 python scripts/run.py --config ... --device cpu          # force device (.pt only; unset = CUDA if available)
 python scripts/annotate.py --config ... --annotator XX    # keyboard hand count of people (raw video only); --crossings for lines
 python scripts/evaluate.py runs/<run_id> annotations/<file>.csv   # detects hand count or crossing labels
+python scripts/compare_annotators.py <labels_A>.csv <labels_B>.csv   # how far two hand counts of one clip differ
+python scripts/annotate_boxes.py --config ... --annotator XX --start-sec 20 --seconds 15   # hand-drawn boxes for one short segment (raw video only)
+python scripts/evaluate_boxes.py runs/<run_id> annotations/<clip>_boxes_XX.csv   # detection and tracking score inside that segment
+python scripts/summarise_results.py [--out ../reports/results]   # table of every scored run, per clip and per settings
 python scripts/serve.py                                   # web dashboard on http://127.0.0.1:8000 (build it first, below)
 npm --prefix dashboard install; npm --prefix dashboard run build   # after any change in dashboard/
 pytest -q
@@ -43,14 +47,17 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
 
 ## Architecture (`aspire/`)
 - `detectors.py`: `build_detector(cfg)` returns a callable `frame -> (xyxy, conf, cls)`. Backends are `ultralytics` (.pt) and `onnx` (onnxruntime).
-- `trackers.py`: `build_tracker(cfg, fps)` returns an object whose `.update(xyxy, conf, cls)` gives `(xyxy, conf, track_id)`. Week 1 has ByteTrack (from `supervision==0.26.1`).
-  **Add the second configuration here as a new class with the same interface** (planned: DeepSORT or BoT-SORT). Detection and tracking are deliberately separate, so both trackers can be fed identical detections.
+- `trackers.py`: `build_tracker(cfg, fps)` returns an object whose `.update(xyxy, conf, cls, frame=None)` gives `(xyxy, conf, track_id)`. It has ByteTrack (from `supervision==0.26.1`).
+  **Add the second configuration here as a new class with the same interface.** Detection and tracking are deliberately separate, so both trackers can be fed identical detections.
 - `people.py`: **the people count.** Decides per track whether it counts (`too_short`, `on_vehicle` or `counted`), written to `people.csv`. Riders are spotted with COCO motorcycle and bicycle detections, which are never tracked.
 - `counting.py`: optional. `LineCounter`, the crossing logic, written by hand so it is explainable and tested. It uses a hysteresis band, segment extent, minimum track hits, a per-track cooldown, and start-side-no-event. `Zone` handles occupancy.
 - `pipeline.py`: `run()` writes `manifest.json`, `tracks.csv`, `events.csv`, `occupancy.csv`, `summary.json` and optionally `annotated.webm` (VP8, so browsers can play it; older runs have `annotated.mp4`). `summarise()` derives totals from the CSVs.
 - `evaluate.py`: per-direction count error plus one-to-one event matching within ±1 s (TP/FP/FN). Writes `evaluation.json` and `eval_matches.csv`.
+- `boxes.py`: hand-drawn box labels for a short segment (keyframes, filled in between) and the score against `tracks.csv`: recall, precision, ID switches, track breaks, MOTA, IDF1. Written by hand and tested in `tests/test_boxes.py`; riders are labelled so they can be ignored.
+- `results.py`: annotator comparison, and the table of scored runs grouped by split and settings. It reads each run's `people_evaluation.json` and counts nothing itself.
 - `dashboard.py`: a self-contained `dashboard.html` per run. It recomputes every number from `events.csv` and shows PASS/FAIL consistency checks.
 - `server.py` + `jobs.py`: the local web API (FastAPI), bound to 127.0.0.1 with Host/Origin/client-header checks. It calls the same `run()`, `build_report()` and `evaluate()` as the scripts. Never give it a separate way of counting.
+- **Trimming uploads:** the Videos page can keep only a start-to-end range of an uploaded file (`trim_video()` in `server.py`, bundled ffmpeg from `imageio-ffmpeg`, frame-accurate H.264, no audio). Only the trimmed clip is saved, as `<name>_t<start>-<end>s.mp4`, and its log notes record the original file and range. Trim before labelling: labels and runs must use the same file.
 - `dashboard/`: the web site (React + TypeScript + plain CSS, USM purple and orange, annotated video as the large image with glass panels). `scripts/serve.py` serves `dashboard/dist`.
 - `configs/*.yaml`: one per camera/location, holding the lines, zones, detector and tracker parameters. The site edits these in place, keeping comments outside `lines` and `zones`, and leaves a file untouched if nothing changed.
 
@@ -61,7 +68,7 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
 - **Image-space only.** No speed, distance or density in physical units unless a ground-plane homography is added and documented.
 - **Track IDs are temporary**, within one recording. No cross-camera identity matching, and no storing of personal attributes.
 - **Ground truth is independent.** Never generate, infer or "fill in" labels or hand counts from model output, and never fabricate labels or results. If labels don't exist, say so.
-- **The GitHub repo is public, so campus details stay out of it.** `data/recording_log.csv`, `configs/usm_*.yaml`, `annotations/USM-*` and `CLAUDE.local.md` are git-ignored. Never commit camera names, locations or approval details, and keep them out of tracked files like this one. `data/recording_log.example.csv` is the demo-only copy in git.
+- **The GitHub repo is public, so campus details stay out of it.** `data/recording_log.csv`, every `configs/*.yaml` except `demo_vtest.yaml`, everything in `annotations/` except `TEMPLATE_crossings.csv`, and `CLAUDE.local.md` are git-ignored, whatever they are named (the website names configs after the location code). A new public demo file needs its own `!` line in `.gitignore`. Never commit camera names, locations or approval details, and keep them out of tracked files like this one. `data/recording_log.example.csv` is the demo-only copy in git.
 - **Dev/test split is by whole recording** (`data/recording_log.csv`). Tune thresholds only on `dev`.
 - **Box/identity metrics only where suitable labels exist.** MOTA, IDF1 and HOTA (via TrackEval) are reported only on clips with box-level MOTChallenge-format labels.
 - **Every run is reproducible.** The run ID includes the config hash, and the manifest records config, video hash, model hash and versions. Keep it that way.
@@ -110,8 +117,10 @@ The dev machine is Windows with Anaconda installed, using the conda env `aspire-
   - an independent second annotator
   - second tracker configuration (week 3)
 
+- **Week 4 (17 Nov 2026): first measured result on campus footage.** One dev clip hand-counted for its first 26 s and scored with `evaluate.py --until-sec 26`: error +5 (9 extra, 4 missed). 7 of the 9 extras are ID switches in groups; the misses are occlusion. Details, run IDs and clip names are in `CLAUDE.local.md`; report and slides are outside the repo in `../reports/week4/`.
+
 ## Next up
 1. Hand-count a dev clip with `scripts/annotate.py`, before looking at its results. Then run it and score it: this gives the first real people-count error.
 2. Inspect the differences. Measure how often ID switches overcount, and how well the rider rule works, tuning `people:` and tracker settings on `dev` only.
 3. Get Dr. Fadratul's written confirmation of "person appearances", and whether the proposal objectives need rewording.
-4. Add the second tracker configuration and compare people-count error (BoT-SORT or DeepSORT).
+4. Add the second tracker configuration and compare people-count error.

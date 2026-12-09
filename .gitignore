@@ -14,7 +14,11 @@ dashboard/dist/
 
 # Private to this laptop: they name USM cameras, locations and who approved the footage.
 # The repository is public. Back these up somewhere private, because git won't.
+# Configs and labels are private by default, whatever they are named (the website names
+# configs after the location code). Only the demo files listed with ! are public.
 data/recording_log.csv
-configs/usm_*.yaml
-annotations/USM-*
+configs/*.yaml
+!configs/demo_vtest.yaml
+annotations/*
+!annotations/TEMPLATE_crossings.csv
 CLAUDE.local.md
