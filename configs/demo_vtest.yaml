@@ -17,9 +17,14 @@ detector:
 tracker:
   name: bytetrack
   track_activation_threshold: 0.25
-  lost_track_buffer: 30          # frames a lost track is kept alive (30 @10fps = 3 s)
+  lost_track_buffer: 30          # supervision scales this by fps/30, so 30 keeps a lost track about 1 s
   minimum_matching_threshold: 0.8
   minimum_consecutive_frames: 1
+
+people:
+  min_seconds: 1.0               # tracks seen for less are treated as false detections or fragments
+  exclude_riders: true           # motorcycle riders and cyclists are not counted
+  rider_share: 0.5               # a track is a rider if its feet are on a vehicle in more than this share of frames
 
 anchor: bottom_center            # point of the box tested against lines/zones (≈ feet)
 

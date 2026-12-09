@@ -4,20 +4,26 @@ A tracker takes one frame of detections and returns the tracked subset with a
 TEMPORARY track ID per box. IDs are only meaningful within one recording
 (see docs/week1_definitions.md, section 2.4).
 
-Week 1 ships ByteTrack (motion + IoU association, two-stage matching that also
-uses low-confidence boxes). The second configuration for the comparison
-(planned for week 3) is added by writing another class with the same
-`update()` signature, e.g. DeepSORT (appearance embedding) or BoT-SORT.
+ByteTrack uses motion and box overlap only. Its second matching stage takes boxes
+scoring between 0.1 and `track_activation_threshold`; that stage receives nothing
+when the detector `conf` equals the threshold, as in the current configs.
+
+A second configuration is added by writing another class with the same
+`update()` signature. `update()` also receives the video frame, for trackers
+that need pixels; box-only trackers ignore it.
 """
 from __future__ import annotations
 
 import numpy as np
 
 
+TRACKER_NAMES = ("bytetrack",)  # what build_tracker accepts; the dashboard offers these
+
+
 class Tracker:
     name = "base"
 
-    def update(self, xyxy, conf, cls):  # pragma: no cover - interface
+    def update(self, xyxy, conf, cls, frame=None):  # pragma: no cover - interface
         """Return (xyxy (M,4), conf (M,), track_id (M,) int)."""
         raise NotImplementedError
 
@@ -40,7 +46,7 @@ class ByteTrackSV(Tracker):
         )
         self.tracker = sv.ByteTrack(**self.params)
 
-    def update(self, xyxy, conf, cls):
+    def update(self, xyxy, conf, cls, frame=None):  # boxes only: frame is ignored
         det = self._sv.Detections(
             xyxy=np.asarray(xyxy, dtype=np.float32).reshape(-1, 4),
             confidence=np.asarray(conf, dtype=np.float32),

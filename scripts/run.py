@@ -19,7 +19,7 @@ p.add_argument("--model", help="override detector.model (e.g. models/yolov8n.onn
 p.add_argument("--device", help="override detector.device for the ultralytics backend (cpu, 0, cuda:0)")
 p.add_argument("--out",help="output root (default: config output.dir)")
 p.add_argument("--max-frames", type=int)
-p.add_argument("--no-video", action="store_true", help="skip annotated.mp4")
+p.add_argument("--no-video", action="store_true", help="skip annotated.webm (use this when measuring speed)")
 p.add_argument("--annotations", help="crossing annotation CSV to evaluate against")
 a = p.parse_args()
 

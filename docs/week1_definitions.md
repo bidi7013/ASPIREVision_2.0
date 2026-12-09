@@ -4,6 +4,69 @@ Adam Zafry bin Zaharin · Supervisor: Dr. Fadratul Hafinaz Hassan · Submission 
 
 ---
 
+## Update, 1 Nov 2026: the people count is now the main measure
+
+Dr. Fadratul's comment: the objective is the total number of people in a single CCTV video, not the movement of people. **This section overrides the rest of this document where they disagree.** The rest is kept as the record of Week 1, when crossings were the primary measure. Crossings and occupancy remain available as optional extras.
+
+### What is measured
+**People count: the number of person appearances in one video.**
+
+| Case | Counted as |
+|---|---|
+| Someone on foot, walking or standing still | 1 |
+| Someone partly visible but recognisable as a person | 1 |
+| Someone in view when the video starts | 1 |
+| Someone who leaves the view and comes back later | 2 (two appearances) |
+| Someone briefly hidden while still in the scene (behind a pillar or another person) | 1 |
+| Motorcycle rider or cyclist | 0 |
+| Someone inside a vehicle | 0 |
+
+Report this as "person appearances", not "unique individuals".
+
+### How the system decides (`aspire/people.py`)
+Each track is one candidate appearance. In order:
+1. **Too short:** seen for less than `people.min_seconds` (1.0 s to start) means a likely false detection or fragment. Not counted.
+2. **Rider:** if `people.exclude_riders` is on and the person's feet are inside a motorcycle or bicycle box in more than `people.rider_share` of the track's frames (50% to start). Not counted. The rule uses the whole track, so walking past parked motorcycles doesn't exclude anyone.
+3. **Otherwise counted.**
+
+These are starting values. Tune them on `dev` recordings only.
+
+**Known errors, which the evaluation must measure:** overcounting when the tracker loses someone and gives them a new ID (the same failure as the ID-switch case in §2.2); undercounting of small, distant people, or two people merged into one track; and rider-rule mistakes, such as someone standing beside a parked motorcycle for a long time.
+
+### Hand-count rules (ground truth)
+Made with `scripts/annotate.py`, which shows only the raw video, before looking at the run's results.
+- Press `1` once for each new person, at the frame they first clearly appear, following the table above.
+- People already in view at the start are logged at frame 0.
+- If someone goes behind something and is clearly the same person continuing, don't press again. If they leave the scene and later return, press `2` ("came back"). It is saved with notes `returned`, so the score uses all presses (appearances, like the system) and also reports `hand_individuals`, the number of different people.
+- A second annotator should count at least 20% of clips, to report how much two people's hand counts differ.
+
+### How it is scored
+- **Main score:** count error (system minus hand count) and absolute percentage error, per video.
+- **Guide for finding errors:** first-appearance times are matched one-to-one within 3 s. This compares times, not identities, so `extra` and `missed` point at likely errors to inspect. They aren't a formal precision and recall.
+- A count can be right for the wrong reasons, because an overcount and an undercount can cancel out. Always inspect the differences, not only the total.
+
+### New and changed files
+**`people.csv`**, one row per track. The single source of truth for the people count.
+
+| Field | Meaning |
+|---|---|
+| `run_id` | the run |
+| `track_id` | temporary tracker ID, within this recording only |
+| `first_frame`, `last_frame` | first and last frames the track was seen |
+| `first_t_sec` | `first_frame` in seconds |
+| `frames_seen`, `seconds` | how long the track was actually seen; gaps don't count |
+| `on_vehicle_share` | share of the track's frames with feet inside a motorcycle or bicycle box |
+| `counted` | 1 if counted, otherwise 0 |
+| `reason` | `counted`, `too_short` or `on_vehicle` |
+
+- **`tracks.csv`** gains `on_vehicle` (1 if the feet were inside a motorcycle or bicycle box in that frame).
+- **`summary.json`** gains `people_count` and `not_counted`, derived from `people.csv`.
+- **`people_evaluation.json`:** `hand_count`, `system_count`, `count_error`, `abs_pct_error`, `matched_by_time`, `extra`, `missed`.
+- **`people_matches.csv`:** `status` (`matched`, `missed` or `extra`), `label_frame`, `system_frame`, `track_id`.
+- **`annotations/<clip>_people_<annotator>.csv`:** `clip_id`, `frame`, `t_sec`, `annotator`, `notes`.
+
+---
+
 ## 1. Scope of this week
 
 - **Video source:** USM approval pending (see §7). Until it arrives, the pipeline is checked on OpenCV's sample pedestrian clip `vtest.avi`, used only as a smoke test. A licensed public benchmark will be the fallback for reported results.
