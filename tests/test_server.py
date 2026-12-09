@@ -42,7 +42,7 @@ class ScriptedDetector:
 class ScriptedTracker:
     name = "scripted"
 
-    def update(self, xyxy, conf, cls):
+    def update(self, xyxy, conf, cls, frame=None):
         return xyxy, conf, np.array([1])
 
 
@@ -270,15 +270,17 @@ def test_config_fps_corrects_a_wrong_file_header(client):
 def test_cancel_removes_the_unfinished_folder(client, monkeypatch):
     started = []
 
-    def slow_tracker_update(self, xyxy, conf, cls):
+    def slow_tracker_update(self, xyxy, conf, cls, frame=None):
         started.append(1)
         time.sleep(0.05)
         return xyxy, conf, np.array([1])
 
     monkeypatch.setattr(ScriptedTracker, "update", slow_tracker_update)
     job = client.post("/api/runs", json={"config": "dev_cfg", "save_video": False}, headers=WRITE).json()
-    while not started:
+    deadline = time.time() + 20  # a tracker error must fail this test, not hang it
+    while not started and time.time() < deadline:
         time.sleep(0.01)
+    assert started, "the tracker was never called"
     assert client.post(f"/api/jobs/{job['id']}/cancel", headers=WRITE).status_code == 200
     assert finish(client, job["id"])["status"] == "cancelled"
     assert list((client.root / "runs").iterdir()) == []
@@ -408,3 +410,63 @@ def test_existing_ground_truth_is_never_overwritten(client):
     assert post_labels(client, run_id, labels([("L1", "in", 10)])).status_code == 200
     assert post_labels(client, run_id, labels([("L1", "in", 11)])).status_code == 409
     assert post_labels(client, run_id, labels([("L1", "in", 10)])).status_code == 200
+
+
+def write_numbered_video(path, frames=50, fps=10):
+    """Each frame is a flat grey whose level is 4 x its frame number, so a cut can be checked exactly."""
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"MJPG"), fps, (64, 48))
+    for i in range(frames):
+        w.write(np.full((48, 64, 3), 4 * i, dtype=np.uint8))
+    w.release()
+
+
+def read_levels(path):
+    cap, levels = cv2.VideoCapture(str(path)), []
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            return levels
+        levels.append(round(float(frame.mean()) / 4))
+
+
+def test_trimmed_upload_keeps_only_the_chosen_range(client):
+    write_numbered_video(client.root / "long.avi")  # 5 s at 10 fps
+    r = client.post("/api/videos", headers=WRITE, data={**recording(), "trim_start_s": "1", "trim_end_s": "3"},
+                    files={"file": ("cam clip.avi", open(client.root / "long.avi", "rb"), "video/avi")})
+    assert r.status_code == 201, r.text
+    assert r.json()["name"] == "cam clip_t1-3s.mp4"
+    raw = client.root / "data/raw"
+    assert read_levels(raw / "cam clip_t1-3s.mp4") == list(range(10, 30))  # frames 10..29, exactly 2 s
+    assert not (raw / "cam clip.avi").exists() and not list(raw.glob(".upload-*"))  # only the kept clip remains
+    rows = list(csv.DictReader(open(client.root / "data/recording_log.csv", newline="", encoding="utf-8")))
+    row = next(r for r in rows if r["video_file"] == "data/raw/cam clip_t1-3s.mp4")
+    assert row["notes"].startswith("Trimmed from cam clip.avi at 1-3 s.") and row["split"] == "dev"
+
+
+def test_trim_with_only_a_start_keeps_the_rest(client):
+    write_numbered_video(client.root / "long.avi")
+    r = client.post("/api/videos", headers=WRITE, data={**recording(), "trim_start_s": "4"},
+                    files={"file": ("tail.avi", open(client.root / "long.avi", "rb"), "video/avi")})
+    assert r.status_code == 201, r.text
+    assert read_levels(client.root / "data/raw" / r.json()["name"]) == list(range(40, 50))
+
+
+@pytest.mark.parametrize("start, end", [("3", "3.5"), ("-1", "2"), ("1", "9")])
+def test_bad_trim_ranges_are_refused_and_leave_nothing(client, start, end):
+    write_numbered_video(client.root / "long.avi")
+    before = sorted(p.name for p in (client.root / "data/raw").iterdir())
+    r = client.post("/api/videos", headers=WRITE, data={**recording(), "trim_start_s": start, "trim_end_s": end},
+                    files={"file": ("bad.avi", open(client.root / "long.avi", "rb"), "video/avi")})
+    assert r.status_code == 400
+    assert sorted(p.name for p in (client.root / "data/raw").iterdir()) == before
+
+
+def test_site_page_is_rechecked_after_a_rebuild(tmp_path, monkeypatch):
+    import aspire.server as server
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html></html>")
+    (tmp_path / "assets" / "app-1a2b.js").write_text("")
+    monkeypatch.setattr(server, "DASHBOARD_DIST", tmp_path)
+    site = TestClient(create_app(root=tmp_path, allowed_hosts=("testserver",)))
+    assert site.get("/").headers.get("cache-control") == "no-cache"
+    assert "cache-control" not in site.get("/assets/app-1a2b.js").headers

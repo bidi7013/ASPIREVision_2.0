@@ -19,12 +19,96 @@ const BLANK = {
   notes: '',
 };
 
+/** Parses "90", "90.5", "1:30" or "1:30.5" as seconds; blank gives null. */
+function parseTime(text: string): number | null | undefined {
+  const t = text.trim();
+  if (!t) return null;
+  const m = /^(?:(\d+):)?(\d+(?:\.\d+)?)$/.exec(t);
+  if (!m) return undefined;
+  return (m[1] ? Number(m[1]) * 60 : 0) + Number(m[2]);
+}
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${(s % 60).toFixed(1).padStart(4, '0')}`;
+
+/** Trim controls for a picked file: a local preview (nothing is sent until Upload) and start and end times. */
+function TrimPicker({ file, trim, setTrim }: { file: File; trim: { on: boolean; start: string; end: string }; setTrim: (t: { on: boolean; start: string; end: string }) => void }) {
+  const url = useMemo(() => URL.createObjectURL(file), [file]);
+  const player = useRef<HTMLVideoElement>(null);
+  const [length, setLength] = useState<number>();
+  const [unplayable, setUnplayable] = useState(false);
+  useEffect(() => () => URL.revokeObjectURL(url), [url]);
+
+  const start = parseTime(trim.start);
+  const end = parseTime(trim.end);
+  const here = (key: 'start' | 'end') => {
+    const t = player.current?.currentTime;
+    if (t !== undefined) setTrim({ ...trim, on: true, [key]: clock(t) });
+  };
+  const kept = start !== undefined && end !== undefined ? (end ?? length ?? NaN) - (start ?? 0) : NaN;
+
+  return (
+    <div className="f">
+      <label className="row" style={{ justifyContent: 'flex-start', gap: 8, alignItems: 'center' }}>
+        <input type="checkbox" checked={trim.on} onChange={(e) => setTrim({ ...trim, on: e.target.checked })} />
+        <span>Trim the video before saving</span>
+      </label>
+      {trim.on && (
+        <>
+          {unplayable ? (
+            <div className="sub">This browser can't preview this file (common for HEVC CCTV clips). Type the times instead; the trim still works.</div>
+          ) : (
+            <video
+              ref={player}
+              src={url}
+              controls
+              muted
+              preload="metadata"
+              style={{ width: '100%', maxHeight: 220, borderRadius: 10, background: '#000' }}
+              onLoadedMetadata={(e) => setLength(e.currentTarget.duration)}
+              onError={() => setUnplayable(true)}
+            />
+          )}
+          <div className="grid2">
+            <label className="f">
+              <span className="sub">Start (m:ss or seconds; blank = beginning)</span>
+              <input placeholder="0:00" value={trim.start} onChange={(e) => setTrim({ ...trim, start: e.target.value })} />
+              {!unplayable && (
+                <button type="button" className="btn g" onClick={() => here('start')}>
+                  Start here
+                </button>
+              )}
+            </label>
+            <label className="f">
+              <span className="sub">End (blank = end of video)</span>
+              <input placeholder={length ? clock(length) : 'end'} value={trim.end} onChange={(e) => setTrim({ ...trim, end: e.target.value })} />
+              {!unplayable && (
+                <button type="button" className="btn g" onClick={() => here('end')}>
+                  End here
+                </button>
+              )}
+            </label>
+          </div>
+          <div className="sub">
+            {start === undefined || end === undefined
+              ? 'Write times as 1:30 or 90.'
+              : Number.isFinite(kept)
+                ? `Keeps ${clock(Math.max(0, kept))} of ${length ? clock(length) : 'the video'}. Only the trimmed clip is saved; the full file is not kept.`
+                : 'Only the trimmed clip is saved; the full file is not kept.'}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** The recording-log form, for a new upload or for a video already in data/raw. */
 function RecordingForm({ video, onSaved, onCancel }: { video: VideoEntry | null; onSaved: (v: VideoEntry) => void; onCancel?: () => void }) {
   const [form, setForm] = useState(BLANK);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const file = useRef<HTMLInputElement>(null);
+  const [picked, setPicked] = useState<File>();
+  const [trim, setTrim] = useState({ on: false, start: '', end: '' });
 
   const set = (key: keyof typeof BLANK) => (e: { target: { value: string } }) => setForm({ ...form, [key]: e.target.value });
 
@@ -41,6 +125,15 @@ function RecordingForm({ video, onSaved, onCancel }: { video: VideoEntry | null;
         const data = new FormData();
         data.append('file', picked);
         Object.entries(form).forEach(([k, v]) => data.append(k, v));
+        if (trim.on) {
+          const start = parseTime(trim.start);
+          const end = parseTime(trim.end);
+          if (start === undefined || end === undefined) throw new Error('Write the trim times as 1:30 or 90');
+          if (start === null && end === null) throw new Error('Enter a start or an end time to trim, or untick Trim');
+          if (start !== null && end !== null && end - start < 1) throw new Error('The trimmed clip must be at least 1 second long');
+          data.append('trim_start_s', String(start ?? 0));
+          if (end !== null) data.append('trim_end_s', String(end));
+        }
         onSaved(await api.uploadVideo(data));
       }
     } catch (err) {
@@ -59,9 +152,10 @@ function RecordingForm({ video, onSaved, onCancel }: { video: VideoEntry | null;
       {!video && (
         <label className="f">
           <span className="sub">Video file (up to 2 GB)</span>
-          <input ref={file} type="file" required accept=".mp4,.avi,.mov,.mkv,.webm,video/*" />
+          <input ref={file} type="file" required accept=".mp4,.avi,.mov,.mkv,.webm,video/*" onChange={(e) => setPicked(e.target.files?.[0])} />
         </label>
       )}
+      {!video && picked && <TrimPicker file={picked} trim={trim} setTrim={setTrim} />}
       <div className="grid2">
         <label className="f">
           <span className="sub">Location code (required)</span>
@@ -119,7 +213,7 @@ function RecordingForm({ video, onSaved, onCancel }: { video: VideoEntry | null;
       {error && <div className="notice error">{error}</div>}
       <div className="grid2">
         <button className="btn o" disabled={busy}>
-          {busy ? (video ? 'Saving' : 'Uploading') : video ? 'Add to the log' : 'Upload video'}
+          {busy ? (video ? 'Saving' : trim.on ? 'Uploading and trimming' : 'Uploading') : video ? 'Add to the log' : 'Upload video'}
         </button>
         {onCancel && (
           <button type="button" className="btn g" onClick={onCancel}>

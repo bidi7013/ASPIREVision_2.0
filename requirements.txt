@@ -9,5 +9,6 @@ fastapi>=0.115           # local API for the web dashboard
 uvicorn>=0.30
 python-multipart>=0.0.9  # video and label uploads
 ruamel.yaml>=0.18        # edits configs while keeping their comments
+imageio-ffmpeg>=0.5      # bundled ffmpeg for trimming uploads
 httpx>=0.27              # FastAPI test client
 pytest>=8

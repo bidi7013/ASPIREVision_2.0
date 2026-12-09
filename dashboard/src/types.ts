@@ -117,6 +117,8 @@ export interface PeopleEvaluation {
   labels: string;
   tolerance_frames: number;
   hand_count: number;
+  /** set when the hand count covers only the start of the clip */
+  scored_until_sec?: number | null;
   system_count: number;
   count_error: number;
   abs_pct_error: number | null;

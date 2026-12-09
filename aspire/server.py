@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import uuid
 from collections import Counter
 from contextlib import asynccontextmanager
 from io import StringIO
@@ -128,6 +129,44 @@ def _clean_upload_name(filename: str, allowed: set[str]) -> str:
     if ext not in allowed:
         raise HTTPException(400, f"Unsupported file type '{ext}'. Use one of {', '.join(sorted(allowed))}")
     return f"{stem[:120]}{ext}"
+
+
+MIN_TRIM_SEC = 1.0
+
+
+def trimmed_name(name: str, start: float, end: float) -> str:
+    """Name of a trimmed clip; it records the range, so it is never confused with the full recording."""
+    return f"{Path(name).stem[:100]}_t{start:g}-{end:g}s.mp4"
+
+
+def trim_video(src: Path, dst: Path, start: float, end: float) -> None:
+    """Keeps start..end seconds of src as an H.264 mp4, frame-accurate, without audio.
+
+    Seeking after the input decodes from the start, so the cut lands on the exact frame,
+    not the nearest keyframe. CRF 18 keeps the picture close to the original for detection.
+    """
+    import subprocess
+
+    import imageio_ffmpeg
+
+    cmd = [imageio_ffmpeg.get_ffmpeg_exe(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src),
+           "-ss", f"{start:.3f}", "-to", f"{end:.3f}", "-map", "0:v:0", "-c:v", "libx264", "-preset", "veryfast",
+           "-crf", "18", "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart", str(dst)]
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if done.returncode != 0 or not dst.is_file() or dst.stat().st_size == 0:
+        dst.unlink(missing_ok=True)
+        raise ValueError(f"Could not trim the video: {done.stderr.strip()[-300:] or 'ffmpeg failed'}")
+
+
+class _SiteFiles(StaticFiles):
+    """The built site. index.html is always rechecked, so a rebuilt site shows up on a normal reload;
+    files in assets/ have content hashes in their names, so they can be cached."""
+
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if not path.replace("\\", "/").startswith("assets/"):  # Windows gives a backslash path
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
 
 def probe_video(path: Path) -> dict:
@@ -411,6 +450,7 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         file: UploadFile = File(...), location_code: str = Form(...), split: str = Form(...), permission_ref: str = Form(...),
         date: str = Form(""), start_time: str = Form(""), camera: str = Form(""), lighting: str = Form(""),
         weather: str = Form(""), occlusion_level: str = Form(""), crowd_level: str = Form(""), notes: str = Form(""),
+        trim_start_s: float | None = Form(None), trim_end_s: float | None = Form(None),
     ):
         try:
             form = RecordingForm(location_code=location_code, split=split, permission_ref=permission_ref, date=date,
@@ -418,25 +458,60 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
                                  occlusion_level=occlusion_level, crowd_level=crowd_level, notes=notes)
         except ValueError as exc:
             raise HTTPException(400, f"Check the recording details: {exc}")
-        name = _clean_upload_name(file.filename or "", VIDEO_EXTENSIONS)
+        original = _clean_upload_name(file.filename or "", VIDEO_EXTENSIONS)
+        trimming = trim_start_s is not None or trim_end_s is not None
+        if trimming:
+            start = round(trim_start_s or 0.0, 1)
+            if start < 0 or (trim_end_s is not None and round(trim_end_s, 1) - start < MIN_TRIM_SEC):
+                raise HTTPException(400, f"The trimmed clip must start at 0 s or later and be at least {MIN_TRIM_SEC:g} s long")
+        name = original
+        if trimming and trim_end_s is not None:
+            name = trimmed_name(original, start, round(trim_end_s, 1))
         target = raw_dir / name
         if target.exists() or name in read_log():
             raise HTTPException(409, f"'{name}' already exists; a recording stays in one set and can't be replaced")
         raw_dir.mkdir(parents=True, exist_ok=True)
+        # the full upload lands in a hidden temporary file; only the kept clip ends up in data/raw
+        part = raw_dir / f".upload-{uuid.uuid4().hex}.part"
         written = 0
         try:
-            with open(target, "wb") as out:
+            with open(part if trimming else target, "wb") as out:
                 while chunk := file.file.read(1024 * 1024):
                     written += len(chunk)
                     if written > MAX_UPLOAD_BYTES:
                         raise HTTPException(413, "Video is larger than 2 GB")
                     out.write(chunk)
+            if trimming:
+                try:
+                    full = probe_video(part)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc))
+                duration = full.get("duration_s")
+                end = round(trim_end_s, 1) if trim_end_s is not None else duration
+                if end is None:
+                    raise HTTPException(400, "Could not read the video's length; enter an end time")
+                if duration is not None and end > duration + 1.0:  # header lengths can be slightly off
+                    raise HTTPException(400, f"The end time {end:g} s is past the end of the video ({duration:g} s)")
+                if end - start < MIN_TRIM_SEC:
+                    raise HTTPException(400, f"The trimmed clip must be at least {MIN_TRIM_SEC:g} s long")
+                name = trimmed_name(original, start, end)
+                target = raw_dir / name
+                if target.exists() or name in read_log():
+                    raise HTTPException(409, f"'{name}' already exists; a recording stays in one set and can't be replaced")
+                try:
+                    trim_video(part, target, start, end)
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc))
+                note = f"Trimmed from {original} at {start:g}-{end:g} s."
+                form = form.model_copy(update={"notes": f"{note} {form.notes}".strip()[:500]})
             meta = probe(target)
             if "error" in meta:
                 raise HTTPException(400, meta["error"])
         except BaseException:
             target.unlink(missing_ok=True)
             raise
+        finally:
+            part.unlink(missing_ok=True)
         append_log(name, form, meta)
         return video_entry(target, read_log(), list_configs())
 
@@ -649,7 +724,7 @@ def create_app(root: Path | None = None, serve_dashboard: bool = True,
         return report
 
     if serve_dashboard and DASHBOARD_DIST.is_dir():
-        app.mount("/", StaticFiles(directory=DASHBOARD_DIST, html=True), name="dashboard")
+        app.mount("/", _SiteFiles(directory=DASHBOARD_DIST, html=True), name="dashboard")
     elif serve_dashboard:
         @app.get("/")
         def not_built():

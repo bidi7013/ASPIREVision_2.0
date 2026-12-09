@@ -236,7 +236,7 @@ def run(config_path, video_override=None, out_root=None, max_frames=None, save_v
             vehicles = xyxy[is_vehicle]
             xyxy, conf, cls = xyxy[~is_vehicle], conf[~is_vehicle], cls[~is_vehicle]
             b = time.perf_counter()
-            xyxy, conf, tids = tracker.update(xyxy, conf, cls)
+            xyxy, conf, tids = tracker.update(xyxy, conf, cls, frame=frame)
             c = time.perf_counter()
             t_det += b - a
             t_trk += c - b

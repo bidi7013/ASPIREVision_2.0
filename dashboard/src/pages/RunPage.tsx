@@ -275,7 +275,7 @@ function ChecksPanel({ d, onEvaluate }: { d: RunDetail; onEvaluate: string }) {
       {ev ? (
         <>
           <div className="line" style={{ marginTop: 6 }}>
-            <span>Hand count</span>
+            <span>Hand count{ev.scored_until_sec ? ` (first ${ev.scored_until_sec} s)` : ''}</span>
             <b>{ev.hand_count}</b>
           </div>
           <div className="line">
@@ -451,6 +451,11 @@ function EvaluationPanels({ d, onDone, onSeek }: { d: RunDetail; onDone: () => v
               label={(v) => `${Math.round(v)}`}
               sub={`of ${Math.max(ev.system_count, ev.hand_count)} agree`}
             />
+            {ev.scored_until_sec ? (
+              <div className="sub" style={{ marginTop: 6 }}>
+                Scored on the first {ev.scored_until_sec} s only, the part the hand count covers
+              </div>
+            ) : null}
             <div className="line" style={{ marginTop: 6 }}>
               <span>Hand count</span>
               <b>{ev.hand_count}</b>
